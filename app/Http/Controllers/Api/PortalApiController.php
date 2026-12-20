@@ -39,9 +39,10 @@ class PortalApiController extends Controller
         // Menú dinámico por permisos RBAC solo para usuarios autenticados (cacheado con invalidación inmediata al editar)
         $menus = collect();
         if ($user) {
-            $allMenus = Cache::remember('bootstrap_menus_active', 60, fn () => MenuItem::where('is_active', true)
-                ->whereNotIn('route_path', ['/', '/pagos'])
-                ->orderBy('sort_order')
+            $allMenus = Cache::remember('bootstrap_menus_active', 60, fn () => MenuItem::with('permission:id,clave')
+                ->where('activo', true)
+                ->where('ruta', '!=', '/')
+                ->orderBy('orden')
                 ->orderBy('id')
                 ->get()
             );
@@ -57,9 +58,9 @@ class PortalApiController extends Controller
             })->values();
         }
 
-        $settingsMap = Cache::remember('bootstrap_settings_map', 60, fn () => Setting::pluck('setting_value', 'setting_key')->toArray());
-        $categories = Cache::remember('bootstrap_categories_active', 60, fn () => Category::where('is_active', true)->orderBy('name')->get(['id', 'name', 'slug', 'icon', 'description']));
-        $periods = Cache::remember('bootstrap_periods_all', 60, fn () => AcademicPeriod::orderByDesc('is_active')->orderByDesc('start_date')->get());
+        $settingsMap = Cache::remember('bootstrap_settings_map', 60, fn () => Setting::mapaCompleto());
+        $categories = Cache::remember('bootstrap_categories_active', 60, fn () => Category::where('activo', true)->orderBy('nombre')->get(['id', 'nombre', 'slug', 'icono', 'descripcion']));
+        $periods = Cache::remember('bootstrap_periods_all', 60, fn () => AcademicPeriod::orderByDesc('activo')->orderByDesc('fecha_inicio')->get());
 
         return response()->json([
             'ok' => true,
@@ -110,49 +111,47 @@ class PortalApiController extends Controller
             ]);
         }
 
-        $like = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-
-        $courses = Course::with('category:id,name,slug')
-            ->where('status', 'published')
-            ->where(function ($b) use ($q, $like) {
-                $b->where('title', $like, "%{$q}%")
-                  ->orWhere('hook', $like, "%{$q}%")
-                  ->orWhere('description', $like, "%{$q}%");
+        $courses = Course::with('category:id,nombre,slug')
+            ->where('estado', 'publicado')
+            ->where(function ($b) use ($q) {
+                $b->where('titulo', 'ilike', "%{$q}%")
+                  ->orWhere('resumen', 'ilike', "%{$q}%")
+                  ->orWhere('descripcion', 'ilike', "%{$q}%");
             })
             ->take(6)
-            ->get(['id', 'category_id', 'title', 'slug', 'hook', 'level', 'price', 'modality']);
+            ->get(['id', 'categoria_id', 'titulo', 'slug', 'resumen', 'nivel', 'modalidad']);
 
-        $classes = CourseClass::with('module.course:id,title,slug,status')
-            ->where(function ($b) use ($q, $like) {
-                $b->where('title', $like, "%{$q}%")
-                  ->orWhere('description', $like, "%{$q}%");
+        $classes = CourseClass::with('module.course:id,titulo,slug,estado')
+            ->where(function ($b) use ($q) {
+                $b->where('titulo', 'ilike', "%{$q}%")
+                  ->orWhere('descripcion', 'ilike', "%{$q}%");
             })
             ->take(5)
-            ->get(['id', 'module_id', 'title'])
-            ->filter(fn ($c) => $c->module?->course?->status === 'published')
+            ->get(['id', 'modulo_id', 'titulo'])
+            ->filter(fn ($c) => $c->module?->course?->estado === 'publicado')
             ->map(fn ($c) => [
                 'id' => $c->id,
-                'title' => $c->title,
-                'phase_title' => $c->module?->title,
-                'course_title' => $c->module?->course?->title,
+                'title' => $c->titulo,
+                'phase_title' => $c->module?->titulo,
+                'course_title' => $c->module?->course?->titulo,
                 'course_slug' => $c->module?->course?->slug,
             ])
             ->values();
 
-        $organizations = SocialOrganization::where('name', $like, "%{$q}%")
-            ->orWhere('municipality', $like, "%{$q}%")
+        $organizations = SocialOrganization::where('nombre', 'ilike', "%{$q}%")
+            ->orWhere('municipio', 'ilike', "%{$q}%")
             ->take(4)
-            ->get(['id', 'name', 'municipality', 'organization_type']);
+            ->get(['id', 'nombre', 'municipio', 'tipo']);
 
-        $certificates = Certificate::with(['user:id,name', 'course:id,title'])
-            ->where('status', 'valid')
-            ->where('verification_code', $like, "%{$q}%")
+        $certificates = Certificate::with(['enrollment.user:id,nombres,apellidos', 'enrollment.course:id,titulo'])
+            ->where('estado', 'valido')
+            ->where('codigo_qr', 'ilike', "%{$q}%")
             ->take(3)
             ->get()
             ->map(fn ($cert) => [
-                'verification_code' => $cert->verification_code,
-                'participant' => $cert->user?->name,
-                'course' => $cert->course?->title,
+                'verification_code' => $cert->codigo_qr,
+                'participant' => $cert->enrollment?->user?->name,
+                'course' => $cert->enrollment?->course?->titulo,
             ]);
 
         return response()->json([
@@ -180,54 +179,56 @@ class PortalApiController extends Controller
         }
 
         $session = DB::transaction(function () use ($user, $courseId, $today, $seconds, $lastPath) {
-            $existing = UsageSession::where('user_id', $user->id)
-                ->whereDate('session_date', $today)
+            $existing = UsageSession::where('usuario_id', $user->id)
+                ->whereDate('fecha', $today)
                 ->where(function ($q) use ($courseId) {
                     if ($courseId === null) {
-                        $q->whereNull('course_id');
+                        $q->whereNull('curso_id');
                     } else {
-                        $q->where('course_id', $courseId);
+                        $q->where('curso_id', $courseId);
                     }
                 })
                 ->lockForUpdate()
                 ->first();
 
             if ($existing) {
-                UsageSession::where('id', $existing->id)->increment('seconds_spent', $seconds, [
-                    'pings_count' => DB::raw('pings_count + 1'),
-                    'last_path' => $lastPath,
-                    'last_ping_at' => now(),
+                UsageSession::where('id', $existing->id)->increment('segundos', $seconds, [
+                    'latidos' => DB::raw('latidos + 1'),
+                    'ultima_ruta' => $lastPath,
+                    'ultimo_latido' => now(),
                 ]);
                 return $existing->fresh();
             }
 
             try {
                 return UsageSession::create([
-                    'user_id' => $user->id,
-                    'course_id' => $courseId,
-                    'session_date' => $today,
-                    'seconds_spent' => $seconds,
-                    'pings_count' => 1,
-                    'last_path' => $lastPath,
-                    'last_ping_at' => now(),
+                    'usuario_id' => $user->id,
+                    'curso_id' => $courseId,
+                    'fecha' => $today,
+                    'segundos' => $seconds,
+                    'latidos' => 1,
+                    'ultima_ruta' => $lastPath,
+                    'ultimo_latido' => now(),
                 ]);
             } catch (UniqueConstraintViolationException $e) {
-                $row = UsageSession::where('user_id', $user->id)
-                    ->whereDate('session_date', $today)
-                    ->where('course_id', $courseId)
+                $row = UsageSession::where('usuario_id', $user->id)
+                    ->whereDate('fecha', $today)
+                    ->where(function ($q) use ($courseId) {
+                        $courseId === null ? $q->whereNull('curso_id') : $q->where('curso_id', $courseId);
+                    })
                     ->lockForUpdate()
                     ->firstOrFail();
 
-                UsageSession::where('id', $row->id)->increment('seconds_spent', $seconds, [
-                    'pings_count' => DB::raw('pings_count + 1'),
-                    'last_path' => $lastPath,
-                    'last_ping_at' => now(),
+                UsageSession::where('id', $row->id)->increment('segundos', $seconds, [
+                    'latidos' => DB::raw('latidos + 1'),
+                    'ultima_ruta' => $lastPath,
+                    'ultimo_latido' => now(),
                 ]);
                 return $row->fresh();
             }
         }, 3);
 
-        $user->refresh();
+        $user->update(['ultimo_acceso' => now()]);
 
         return response()->json([
             'ok' => true,
@@ -240,20 +241,20 @@ class PortalApiController extends Controller
     {
         // Insertar en page_visit_logs dispara automáticamente el Trigger PostgreSQL trg_increment_page_visits
         PageVisitLog::create([
-            'page_path' => $path,
-            'page_title' => mb_substr($title, 0, 155),
-            'user_id' => $request->user()?->id,
-            'ip_address' => $request->ip(),
-            'user_agent' => mb_substr((string) ($request->userAgent() ?? ''), 0, 250),
-            'visited_at' => now(),
+            'ruta' => $path,
+            'titulo' => mb_substr($title, 0, 135),
+            'usuario_id' => $request->user()?->id,
+            'ip' => $request->ip(),
+            'agente' => mb_substr((string) ($request->userAgent() ?? ''), 0, 250),
+            'visitado_en' => now(),
         ]);
 
-        $pageRow = PageVisit::find($path);
-        $totalHits = (int) PageVisit::sum('hits_count');
+        $pageRow = PageVisit::where('ruta', $path)->first();
+        $totalHits = (int) PageVisit::sum('total');
 
         return [
             'page_path' => $path,
-            'page_hits' => (int) ($pageRow?->hits_count ?? 1),
+            'page_hits' => (int) ($pageRow?->total ?? 1),
             'total_hits' => max(1, $totalHits),
         ];
     }

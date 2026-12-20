@@ -20,8 +20,6 @@ use App\Models\ForumReply;
 use App\Models\ForumThread;
 use App\Models\MenuItem;
 use App\Models\ModuleEvaluation;
-use App\Models\PaymentPlan;
-use App\Models\PaymentTransaction;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\Setting;
@@ -51,8 +49,6 @@ class DatabaseSeeder extends Seeder
         CourseClass::query()->delete();
         CourseModule::query()->delete();
         CoursePrerequisite::query()->delete();
-        PaymentTransaction::query()->delete();
-        PaymentPlan::query()->delete();
         UsageSession::query()->delete();
         Enrollment::query()->delete();
         Course::query()->delete();
@@ -85,7 +81,7 @@ class DatabaseSeeder extends Seeder
         $rolesData = [
             'admin' => [
                 'name' => 'Administrador',
-                'description' => 'Control total de usuarios, matriz RBAC, menús, configuración, pagos y bitácora.',
+                'description' => 'Control total de usuarios, matriz RBAC, menús, configuración y bitácora.',
                 'is_system' => true,
             ],
             'director' => [
@@ -107,13 +103,13 @@ class DatabaseSeeder extends Seeder
 
         $roles = [];
         foreach ($rolesData as $slug => $data) {
-            $roles[$slug] = Role::updateOrCreate(['slug' => $slug], $data);
+            $claveBd = $slug === 'participant' ? 'participante' : $slug;
+            $roles[$slug] = Role::updateOrCreate(['clave' => $claveBd], $data);
         }
 
         // 3. Catálogo de Permisos Granulares (Matriz RBAC)
         $permissionsData = [
             ['slug' => 'classroom.learn', 'name' => 'Acceder a Mi Aula, Foros y Progreso Personal', 'module' => 'Aula Virtual'],
-            ['slug' => 'payments.own', 'name' => 'Gestionar Mis Pagos, Métodos y Planes de Cuotas', 'module' => 'Pagos'],
             ['slug' => 'social.own', 'name' => 'Registrar Ficha de Emprendimiento y Vinculación', 'module' => 'Vinculación Social'],
             ['slug' => 'certificates.own', 'name' => 'Autogestionar e Imprimir Mis Certificados QR', 'module' => 'Certificados'],
             ['slug' => 'classroom.operate', 'name' => 'Operar Fases, Subfases, Materiales y Asistencias', 'module' => 'Aula Virtual'],
@@ -123,7 +119,6 @@ class DatabaseSeeder extends Seeder
             ['slug' => 'social.manage', 'name' => 'Gestionar Convenios y Validar Vinculación Social', 'module' => 'Vinculación Social'],
             ['slug' => 'metrics.view', 'name' => 'Ver Métricas LMS, Demografía e Impacto Social', 'module' => 'Analítica y Reportes'],
             ['slug' => 'reports.export', 'name' => 'Generar y Exportar Reportes Estadísticos Reales', 'module' => 'Analítica y Reportes'],
-            ['slug' => 'payments.manage', 'name' => 'Supervisar Transacciones e Ingresos de Pagos', 'module' => 'Pagos'],
             ['slug' => 'users.manage', 'name' => 'Administrar Usuarios, Fotos y Roles (CU1)', 'module' => 'Seguridad y Usuarios'],
             ['slug' => 'rbac.manage', 'name' => 'Configurar Matriz RBAC, Menú Dinámico y Sede', 'module' => 'Seguridad y Usuarios'],
             ['slug' => 'audit.view', 'name' => 'Inspeccionar Bitácora de Auditoría y Accesos', 'module' => 'Seguridad y Usuarios'],
@@ -131,7 +126,7 @@ class DatabaseSeeder extends Seeder
 
         $perms = [];
         foreach ($permissionsData as $p) {
-            $perms[$p['slug']] = Permission::updateOrCreate(['slug' => $p['slug']], $p);
+            $perms[$p['slug']] = Permission::updateOrCreate(['clave' => $p['slug']], $p);
         }
 
         $roles['admin']->permissions()->sync(array_values(array_map(fn ($m) => $m->id, $perms)));
@@ -179,14 +174,14 @@ class DatabaseSeeder extends Seeder
 
         foreach ($menus as $m) {
             MenuItem::updateOrCreate(
-                ['route_path' => $m['route_path']],
+                ['ruta' => $m['route_path']],
                 array_merge($m, ['is_active' => true])
             );
         }
 
         // 5. Usuarios Oficiales (Los 4 del Login Rápido intactos + participantes adicionales para analítica realista)
         $admin = User::updateOrCreate(
-            ['email' => 'a3ronmartinez@gmail.com'],
+            ['correo' => 'a3ronmartinez@gmail.com'],
             [
                 'name' => 'Aaron Martinez',
                 'password' => 'password',
@@ -203,7 +198,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $director = User::updateOrCreate(
-            ['email' => 'director@feder.edu.bo'],
+            ['correo' => 'director@feder.edu.bo'],
             [
                 'name' => 'Dra. Elena Rojas',
                 'password' => 'password',
@@ -220,7 +215,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $instructor = User::updateOrCreate(
-            ['email' => 'docente@feder.edu.bo'],
+            ['correo' => 'docente@feder.edu.bo'],
             [
                 'name' => 'Lic. Carlos Mendoza',
                 'password' => 'password',
@@ -237,7 +232,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $instructor2 = User::updateOrCreate(
-            ['email' => 'instructor2@feder.edu.bo'],
+            ['correo' => 'instructor2@feder.edu.bo'],
             [
                 'name' => 'Ing. Valeria Justiniano',
                 'password' => 'password',
@@ -254,7 +249,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $participant1 = User::updateOrCreate(
-            ['email' => 'estudiante@feder.edu.bo'],
+            ['correo' => 'estudiante@feder.edu.bo'],
             [
                 'name' => 'María Fernanda Suárez',
                 'password' => 'password',
@@ -271,7 +266,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $participant2 = User::updateOrCreate(
-            ['email' => 'emprendedor@feder.edu.bo'],
+            ['correo' => 'emprendedor@feder.edu.bo'],
             [
                 'name' => 'Roberto Choque Mamani',
                 'password' => 'password',
@@ -288,7 +283,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $participant3 = User::updateOrCreate(
-            ['email' => 'lucia.vargas@feder.edu.bo'],
+            ['correo' => 'lucia.vargas@feder.edu.bo'],
             [
                 'name' => 'Lucía Vargas Morales',
                 'password' => 'password',
@@ -305,7 +300,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $participant4 = User::updateOrCreate(
-            ['email' => 'diego.perez@feder.edu.bo'],
+            ['correo' => 'diego.perez@feder.edu.bo'],
             [
                 'name' => 'Diego Pérez Salvatierra',
                 'password' => 'password',
@@ -322,7 +317,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $participant5 = User::updateOrCreate(
-            ['email' => 'carmen.flores@feder.edu.bo'],
+            ['correo' => 'carmen.flores@feder.edu.bo'],
             [
                 'name' => 'Carmen Rosa Flores Quispe',
                 'password' => 'password',
@@ -339,7 +334,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $participant6 = User::updateOrCreate(
-            ['email' => 'paola.mendez@feder.edu.bo'],
+            ['correo' => 'paola.mendez@feder.edu.bo'],
             [
                 'name' => 'Paola Andrea Méndez Roca',
                 'password' => 'password',
@@ -354,11 +349,6 @@ class DatabaseSeeder extends Seeder
                 'is_active' => true,
             ]
         );
-
-        User::where('role', 'student')->update([
-            'role' => 'participant',
-            'role_id' => $roles['participant']->id,
-        ]);
 
         // 6. Organizaciones de Vinculación Social y Perfiles Productivos (CU2)
         $org1 = SocialOrganization::create([
@@ -502,11 +492,11 @@ class DatabaseSeeder extends Seeder
 
         // 7. Periodo Académico y Áreas Formativas (CU3)
         $period = AcademicPeriod::updateOrCreate(
-            ['code' => '2026-II'],
+            ['codigo' => '2026-II'],
             [
                 'name' => 'Convocatoria Semestral 2026-II',
                 'start_date' => '2026-08-01',
-                'end_date' => '2026-12-20',
+                'end_date' => '2027-01-31',
                 'is_active' => true,
             ]
         );
@@ -1538,18 +1528,18 @@ class DatabaseSeeder extends Seeder
         $c6 = $createdCourses['talleres-productivos-costos-y-ferias'];
 
         $enr1 = Enrollment::create(['user_id' => $participant1->id, 'course_id' => $c1->id, 'status' => 'completed', 'enrolled_at' => now()->subDays(12), 'completed_at' => now()->subDay()]);
-        Enrollment::create(['user_id' => $participant2->id, 'course_id' => $c1->id, 'status' => 'active', 'enrolled_at' => now()->subDays(10)]);
+        $enrC1P2 = Enrollment::create(['user_id' => $participant2->id, 'course_id' => $c1->id, 'status' => 'active', 'enrolled_at' => now()->subDays(10)]);
         $enr3 = Enrollment::create(['user_id' => $participant3->id, 'course_id' => $c1->id, 'status' => 'completed', 'enrolled_at' => now()->subDays(12), 'completed_at' => now()->subDays(2)]);
-        Enrollment::create(['user_id' => $participant4->id, 'course_id' => $c1->id, 'status' => 'active', 'enrolled_at' => now()->subDays(9)]);
-        Enrollment::create(['user_id' => $participant5->id, 'course_id' => $c1->id, 'status' => 'active', 'enrolled_at' => now()->subDays(8)]);
+        $enrC1P4 = Enrollment::create(['user_id' => $participant4->id, 'course_id' => $c1->id, 'status' => 'active', 'enrolled_at' => now()->subDays(9)]);
+        $enrC1P5 = Enrollment::create(['user_id' => $participant5->id, 'course_id' => $c1->id, 'status' => 'active', 'enrolled_at' => now()->subDays(8)]);
 
         Enrollment::create(['user_id' => $participant1->id, 'course_id' => $c2->id, 'status' => 'active', 'enrolled_at' => now()->subDays(5)]);
-        Enrollment::create(['user_id' => $participant2->id, 'course_id' => $c2->id, 'status' => 'active', 'enrolled_at' => now()->subDays(4)]);
+        $enrC2P2 = Enrollment::create(['user_id' => $participant2->id, 'course_id' => $c2->id, 'status' => 'active', 'enrolled_at' => now()->subDays(4)]);
         $enrC2P5 = Enrollment::create(['user_id' => $participant5->id, 'course_id' => $c2->id, 'status' => 'completed', 'enrolled_at' => now()->subDays(7), 'completed_at' => now()->subDay()]);
 
-        Enrollment::create(['user_id' => $participant2->id, 'course_id' => $c3->id, 'status' => 'active', 'enrolled_at' => now()->subDays(4)]);
-        Enrollment::create(['user_id' => $participant3->id, 'course_id' => $c3->id, 'status' => 'active', 'enrolled_at' => now()->subDays(3)]);
-        Enrollment::create(['user_id' => $participant4->id, 'course_id' => $c3->id, 'status' => 'active', 'enrolled_at' => now()->subDays(3)]);
+        $enrC3P2 = Enrollment::create(['user_id' => $participant2->id, 'course_id' => $c3->id, 'status' => 'active', 'enrolled_at' => now()->subDays(4)]);
+        $enrC3P3 = Enrollment::create(['user_id' => $participant3->id, 'course_id' => $c3->id, 'status' => 'active', 'enrolled_at' => now()->subDays(3)]);
+        $enrC3P4 = Enrollment::create(['user_id' => $participant4->id, 'course_id' => $c3->id, 'status' => 'active', 'enrolled_at' => now()->subDays(3)]);
         Enrollment::create(['user_id' => $participant6->id, 'course_id' => $c3->id, 'status' => 'active', 'enrolled_at' => now()->subDays(2)]);
 
         Enrollment::create(['user_id' => $participant4->id, 'course_id' => $c6->id, 'status' => 'active', 'enrolled_at' => now()->subDays(6)]);
@@ -1559,40 +1549,40 @@ class DatabaseSeeder extends Seeder
         // Asistencias reales en múltiples cursos
         $c1FirstCls = $c1->classes()->first();
         if ($c1FirstCls) {
-            foreach ([$participant1, $participant2, $participant3, $participant4, $participant5] as $stu) {
+            foreach ([$enr1, $enrC1P2, $enr3, $enrC1P4, $enrC1P5] as $enr) {
                 CourseAttendance::create([
-                    'user_id' => $stu->id,
-                    'class_id' => $c1FirstCls->id,
-                    'status' => 'presente',
-                    'recorded_by' => $instructor->id,
-                    'created_at' => now()->subDays(6),
-                    'updated_at' => now()->subDays(6),
+                    'inscripcion_id' => $enr->id,
+                    'clase_id' => $c1FirstCls->id,
+                    'estado' => 'presente',
+                    'registrado_por' => $instructor->id,
+                    'creado_en' => now()->subDays(6),
+                    'actualizado_en' => now()->subDays(6),
                 ]);
             }
         }
         $c2FirstCls = $c2->classes()->first();
         if ($c2FirstCls) {
-            foreach ([$participant2, $participant5] as $stu) {
+            foreach ([$enrC2P2, $enrC2P5] as $enr) {
                 CourseAttendance::create([
-                    'user_id' => $stu->id,
-                    'class_id' => $c2FirstCls->id,
-                    'status' => 'presente',
-                    'recorded_by' => $instructor->id,
-                    'created_at' => now()->subDays(3),
-                    'updated_at' => now()->subDays(3),
+                    'inscripcion_id' => $enr->id,
+                    'clase_id' => $c2FirstCls->id,
+                    'estado' => 'presente',
+                    'registrado_por' => $instructor->id,
+                    'creado_en' => now()->subDays(3),
+                    'actualizado_en' => now()->subDays(3),
                 ]);
             }
         }
         $c3FirstCls = $c3->classes()->first();
         if ($c3FirstCls) {
-            foreach ([$participant2, $participant3, $participant4] as $stu) {
+            foreach ([$enrC3P2, $enrC3P3, $enrC3P4] as $enr) {
                 CourseAttendance::create([
-                    'user_id' => $stu->id,
-                    'class_id' => $c3FirstCls->id,
-                    'status' => 'presente',
-                    'recorded_by' => $instructor->id,
-                    'created_at' => now()->subDays(2),
-                    'updated_at' => now()->subDays(2),
+                    'inscripcion_id' => $enr->id,
+                    'clase_id' => $c3FirstCls->id,
+                    'estado' => 'presente',
+                    'registrado_por' => $instructor->id,
+                    'creado_en' => now()->subDays(2),
+                    'actualizado_en' => now()->subDays(2),
                 ]);
             }
         }
@@ -1644,18 +1634,21 @@ class DatabaseSeeder extends Seeder
         ]);
 
         // Evaluaciones rendidas de muestra
-        $c1Eval = ModuleEvaluation::where('course_id', $c1->id)->first();
+        $c1Eval = $c1->evaluations()->with('questions')->first();
         if ($c1Eval) {
-            foreach ([$participant1, $participant3] as $stu) {
+            $sampleAnswers = [];
+            foreach ($c1Eval->questions as $q) {
+                $sampleAnswers[(string) $q->id] = $q->correct_option;
+            }
+            foreach ([$enr1, $enr3] as $enr) {
                 EvaluationAttempt::create([
-                    'evaluation_id' => $c1Eval->id,
-                    'user_id' => $stu->id,
-                    'answers' => ['1' => 'A', '2' => 'V'],
-                    'score' => 100,
-                    'max_score' => 100,
-                    'percentage' => 100,
-                    'passed' => true,
-                    'submitted_at' => now()->subDays(3),
+                    'evaluacion_id' => $c1Eval->id,
+                    'inscripcion_id' => $enr->id,
+                    'answers' => $sampleAnswers,
+                    'puntaje' => 100,
+                    'puntaje_max' => 100,
+                    'aprobado' => true,
+                    'enviado_en' => now()->subDays(3),
                 ]);
             }
         }
@@ -1752,12 +1745,5 @@ class DatabaseSeeder extends Seeder
             ]);
         }
 
-        // Respaldo de total_active_seconds en SQLite (donde no existen triggers PL/pgSQL)
-        if (\Illuminate\Support\Facades\DB::getDriverName() !== 'pgsql') {
-            foreach ([$participant1, $participant2, $participant3, $participant4, $participant5, $participant6] as $u) {
-                $sum = (int) UsageSession::where('user_id', $u->id)->sum('seconds_spent');
-                $u->update(['total_active_seconds' => $sum]);
-            }
-        }
     }
 }

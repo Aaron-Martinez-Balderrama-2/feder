@@ -295,11 +295,7 @@ export function CourseDetailPage() {
     if (!payload?.course) return;
     setSubmitting(true);
     try {
-      const { data } = await api.post(`/courses/${payload.course.id}/checkout`, {
-        plan_type: 'unico',
-        installments_total: 1,
-        pay_first_now: false,
-      });
+      const { data } = await api.post(`/courses/${payload.course.id}/enroll`);
       if (data.ok) {
         notify('Inscripción gratuita completada. Bienvenido al Aula Virtual.', 'success');
         navigate(`/aula/${payload.course.id}`);

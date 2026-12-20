@@ -165,8 +165,8 @@ class BlackBoxEndToEndTest extends TestCase
                 ->assertStatus(200);
 
             // CU3: Crear curso 100% gratuito sin periodo/semestre ni cuotas, con 4 fases base editables
-            $catId = DB::table('categories')->value('id');
-            $instructorId = User::where('email', 'docente@feder.edu.bo')->value('id');
+            $catId = DB::table('categorias')->value('id');
+            $instructorId = User::where('correo', 'docente@feder.edu.bo')->value('id');
 
             $courseRes = $this->withHeaders($adminHeaders)->postJson('/api/manage/courses', [
                 'title' => 'Gestión Integral Textil E2E',

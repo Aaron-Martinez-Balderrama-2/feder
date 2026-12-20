@@ -27,23 +27,23 @@ class CurriculumApiController extends Controller
     public function homeOverview(Request $request): JsonResponse
     {
         $featuredCourses = Course::with([
-            'category:id,name,slug,icon',
-            'instructor:id,name,profile_picture',
-            'period:id,name,code',
-            'prerequisites:id,title,slug',
+            'category:id,nombre,slug,icono',
+            'instructor:id,nombres,apellidos,foto',
+            'period:id,nombre,codigo',
+            'prerequisites:id,titulo,slug',
         ])
-            ->withCount(['enrollments' => fn ($q) => $q->whereIn('status', ['active', 'completed'])])
-            ->where('status', 'published')
+            ->withCount(['enrollments' => fn ($q) => $q->whereIn('estado', ['activa', 'completada'])])
+            ->where('estado', 'publicado')
             ->orderByDesc('id')
             ->take(6)
             ->get();
 
         $realStats = [
-            'published_courses' => Course::where('status', 'published')->count(),
-            'active_participants' => User::whereIn('role', ['participant', 'student'])->where('is_active', true)->count(),
-            'total_enrollments' => Enrollment::whereIn('status', ['active', 'completed'])->count(),
-            'certificates_issued' => Certificate::where('status', 'valid')->count(),
-            'partner_organizations' => SocialOrganization::where('agreement_status', 'activo')->count(),
+            'published_courses' => Course::where('estado', 'publicado')->count(),
+            'active_participants' => User::whereHas('roleModel', fn ($q) => $q->where('clave', 'participante'))->where('activo', true)->count(),
+            'total_enrollments' => Enrollment::whereIn('estado', ['activa', 'completada'])->count(),
+            'certificates_issued' => Certificate::where('estado', 'valido')->count(),
+            'partner_organizations' => SocialOrganization::where('estado', 'activo')->count(),
         ];
 
         return response()->json([
@@ -65,20 +65,19 @@ class CurriculumApiController extends Controller
         $periodId = $request->input('period_id');
 
         $query = Course::with([
-            'category:id,name,slug,icon',
-            'instructor:id,name,profile_picture',
-            'period:id,name,code',
-            'prerequisites:id,title,slug',
+            'category:id,nombre,slug,icono',
+            'instructor:id,nombres,apellidos,foto',
+            'period:id,nombre,codigo',
+            'prerequisites:id,titulo,slug',
         ])
-            ->withCount(['enrollments' => fn ($q) => $q->whereIn('status', ['active', 'completed'])])
-            ->where('status', 'published');
+            ->withCount(['enrollments' => fn ($q) => $q->whereIn('estado', ['activa', 'completada'])])
+            ->where('estado', 'publicado');
 
         if ($search !== '') {
-            $like = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            $query->where(function ($b) use ($search, $like) {
-                $b->where('title', $like, "%{$search}%")
-                  ->orWhere('hook', $like, "%{$search}%")
-                  ->orWhere('description', $like, "%{$search}%");
+            $query->where(function ($b) use ($search) {
+                $b->where('titulo', 'ilike', "%{$search}%")
+                  ->orWhere('resumen', 'ilike', "%{$search}%")
+                  ->orWhere('descripcion', 'ilike', "%{$search}%");
             });
         }
 
@@ -87,11 +86,11 @@ class CurriculumApiController extends Controller
         }
 
         if ($level !== '') {
-            $query->where('level', $level);
+            $query->where('nivel', $level);
         }
 
         if ($periodId) {
-            $query->where('period_id', (int) $periodId);
+            $query->where('periodo_id', (int) $periodId);
         }
 
         $courses = $query->orderByDesc('id')->paginate(10)->withQueryString();
@@ -101,13 +100,19 @@ class CurriculumApiController extends Controller
         $completedCourseIds = [];
 
         if ($user) {
-            $userEnrollments = Enrollment::where('user_id', $user->id)
-                ->whereIn('status', ['active', 'completed'])
-                ->get(['course_id', 'status']);
-            $enrolledCourseIds = $userEnrollments->pluck('course_id')->all();
-            $completedCourseIds = $userEnrollments->where('status', 'completed')->pluck('course_id')->all();
+            $userEnrollments = Enrollment::where('usuario_id', $user->id)
+                ->whereIn('estado', ['activa', 'completada'])
+                ->get(['curso_id', 'estado']);
+            $enrolledCourseIds = $userEnrollments->pluck('curso_id')->all();
+            $completedCourseIds = $userEnrollments->where('estado', 'completada')->pluck('curso_id')->all();
 
-            $certIds = Certificate::where('user_id', $user->id)->where('status', 'valid')->pluck('course_id')->all();
+            $certIds = Certificate::where('estado', 'valido')
+                ->whereHas('enrollment', fn ($q) => $q->where('usuario_id', $user->id))
+                ->with('enrollment:id,curso_id')
+                ->get()
+                ->pluck('enrollment.curso_id')
+                ->filter()
+                ->all();
             $completedCourseIds = array_values(array_unique(array_merge($completedCourseIds, $certIds)));
         }
 
@@ -125,51 +130,47 @@ class CurriculumApiController extends Controller
     public function showCourse(Request $request, string $slug): JsonResponse
     {
         $course = Course::with([
-            'category:id,name,slug,icon',
-            'instructor:id,name,email,profile_picture',
-            'period:id,name,code',
-            'prerequisites:id,title,slug',
+            'category:id,nombre,slug,icono',
+            'instructor:id,nombres,apellidos,correo,foto',
+            'period:id,nombre,codigo',
+            'prerequisites:id,titulo,slug',
             'modules.classes',
         ])
-            ->withCount(['enrollments' => fn ($q) => $q->whereIn('status', ['active', 'completed'])])
+            ->withCount(['enrollments' => fn ($q) => $q->whereIn('estado', ['activa', 'completada'])])
             ->where('slug', $slug)
             ->firstOrFail();
 
         $user = $request->user();
-        if ($course->status !== 'published' && (!$user || ($user->isParticipant() && !$user->isAdmin()))) {
+        if ($course->estado !== 'publicado' && (!$user || ($user->isParticipant() && !$user->isAdmin()))) {
             abort(404, 'Curso no encontrado.');
         }
 
         $enrollment = null;
         $missingPrerequisites = [];
-        $paymentMethods = [];
 
         if ($user) {
-            $enrollment = Enrollment::where('user_id', $user->id)
-                ->where('course_id', $course->id)
-                ->whereIn('status', ['active', 'completed'])
+            $enrollment = Enrollment::where('usuario_id', $user->id)
+                ->where('curso_id', $course->id)
+                ->whereIn('estado', ['activa', 'completada'])
                 ->first();
 
             foreach ($course->prerequisites as $prereq) {
-                $done = Enrollment::where('user_id', $user->id)
-                    ->where('course_id', $prereq->id)
-                    ->where('status', 'completed')
+                $done = Enrollment::where('usuario_id', $user->id)
+                    ->where('curso_id', $prereq->id)
+                    ->where('estado', 'completada')
                     ->exists()
-                    || Certificate::where('user_id', $user->id)
-                        ->where('course_id', $prereq->id)
-                        ->where('status', 'valid')
+                    || Certificate::where('estado', 'valido')
+                        ->whereHas('enrollment', fn ($q) => $q->where('usuario_id', $user->id)->where('curso_id', $prereq->id))
                         ->exists();
 
                 if (!$done) {
                     $missingPrerequisites[] = [
                         'id' => $prereq->id,
-                        'title' => $prereq->title,
+                        'title' => $prereq->titulo,
                         'slug' => $prereq->slug,
                     ];
                 }
             }
-
-            $paymentMethods = $user->paymentMethods()->orderByDesc('is_default')->get();
         }
 
         return response()->json([
@@ -179,7 +180,6 @@ class CurriculumApiController extends Controller
             'is_open' => $course->is_open,
             'enrollment' => $enrollment,
             'missing_prerequisites' => $missingPrerequisites,
-            'payment_methods' => $paymentMethods,
         ]);
     }
 
@@ -190,7 +190,7 @@ class CurriculumApiController extends Controller
     {
         return response()->json([
             'ok' => true,
-            'categories' => Category::withCount('courses')->orderBy('name')->get(),
+            'categories' => Category::withCount('courses')->orderBy('nombre')->get(),
         ]);
     }
 
@@ -269,7 +269,7 @@ class CurriculumApiController extends Controller
     {
         return response()->json([
             'ok' => true,
-            'periods' => AcademicPeriod::withCount('courses')->orderByDesc('start_date')->get(),
+            'periods' => AcademicPeriod::withCount('courses')->orderByDesc('fecha_inicio')->get(),
         ]);
     }
 
@@ -277,7 +277,7 @@ class CurriculumApiController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
-            'code' => ['required', 'string', 'max:30', 'unique:academic_periods,code'],
+            'code' => ['required', 'string', 'max:25', 'unique:periodos,codigo'],
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'is_active' => ['required', 'boolean'],
@@ -298,7 +298,7 @@ class CurriculumApiController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
-            'code' => ['required', 'string', 'max:30', 'unique:academic_periods,code,' . $period->id],
+            'code' => ['required', 'string', 'max:25', 'unique:periodos,codigo,' . $period->id],
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'is_active' => ['required', 'boolean'],
@@ -337,10 +337,10 @@ class CurriculumApiController extends Controller
         $search = trim((string) $request->input('search', ''));
 
         $query = Course::with([
-            'category:id,name,slug',
-            'instructor:id,name,email',
-            'period:id,name,code',
-            'prerequisites:id,title,slug',
+            'category:id,nombre,slug',
+            'instructor:id,nombres,apellidos,correo',
+            'period:id,nombre,codigo',
+            'prerequisites:id,titulo,slug',
         ])->withCount(['enrollments', 'modules', 'materials']);
 
         if ($user->isInstructor() && !$user->isAdmin() && !$user->isDirector()) {
@@ -348,17 +348,16 @@ class CurriculumApiController extends Controller
         }
 
         if ($search !== '') {
-            $like = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            $query->where('title', $like, "%{$search}%");
+            $query->where('titulo', 'ilike', "%{$search}%");
         }
 
         return response()->json([
             'ok' => true,
             'courses' => $query->orderByDesc('id')->paginate(10)->withQueryString(),
-            'categories' => Category::orderBy('name')->get(['id', 'name', 'slug']),
-            'periods' => AcademicPeriod::orderByDesc('start_date')->get(['id', 'name', 'code', 'is_active']),
-            'instructors' => User::whereIn('role', ['instructor', 'admin', 'director'])->where('is_active', true)->orderBy('name')->get(['id', 'name', 'role']),
-            'all_courses_list' => Course::orderBy('title')->get(['id', 'title', 'slug']),
+            'categories' => Category::orderBy('nombre')->get(['id', 'nombre', 'slug']),
+            'periods' => AcademicPeriod::orderByDesc('fecha_inicio')->get(['id', 'nombre', 'codigo', 'activo']),
+            'instructors' => User::with('roleModel:id,clave')->whereHas('roleModel', fn ($r) => $r->whereIn('clave', ['instructor', 'admin', 'director']))->where('activo', true)->orderBy('nombres')->get(['id', 'nombres', 'apellidos', 'rol_id']),
+            'all_courses_list' => Course::orderBy('titulo')->get(['id', 'titulo', 'slug']),
             'default_phases' => Course::DEFAULT_PHASES,
         ]);
     }
@@ -367,9 +366,9 @@ class CurriculumApiController extends Controller
     {
         $validated = $request->validate([
             'title' => ['required', 'string', 'min:4', 'max:160'],
-            'category_id' => ['required', 'integer', 'exists:categories,id'],
-            'instructor_id' => ['nullable', 'integer', 'exists:users,id'],
-            'period_id' => ['nullable', 'integer', 'exists:academic_periods,id'],
+            'category_id' => ['required', 'integer', 'exists:categorias,id'],
+            'instructor_id' => ['nullable', 'integer', 'exists:usuarios,id'],
+            'period_id' => ['nullable', 'integer', 'exists:periodos,id'],
             'hook' => ['required', 'string', 'max:255'],
             'description' => ['required', 'string'],
             'outcome' => ['required', 'string', 'max:255'],
@@ -388,7 +387,7 @@ class CurriculumApiController extends Controller
             'status' => ['required', 'string', 'in:draft,published,archived'],
             'cover_base64' => ['nullable', 'string'],
             'prerequisite_ids' => ['nullable', 'array'],
-            'prerequisite_ids.*' => ['integer', 'exists:courses,id'],
+            'prerequisite_ids.*' => ['integer', 'exists:cursos,id'],
             'phases' => ['nullable', 'array'],
             'phases.*' => ['string', 'max:160'],
         ]);
@@ -469,7 +468,7 @@ class CurriculumApiController extends Controller
 
             return response()->json([
                 'ok' => true,
-                'course' => $course->load(['modules', 'prerequisites:id,title,slug']),
+                'course' => $course->load(['modules', 'prerequisites:id,titulo,slug']),
                 'message' => "Curso «{$course->title}» creado con sus fases configuradas.",
             ], 201);
         });
@@ -481,9 +480,9 @@ class CurriculumApiController extends Controller
 
         $validated = $request->validate([
             'title' => ['required', 'string', 'min:4', 'max:160'],
-            'category_id' => ['required', 'integer', 'exists:categories,id'],
-            'instructor_id' => ['nullable', 'integer', 'exists:users,id'],
-            'period_id' => ['nullable', 'integer', 'exists:academic_periods,id'],
+            'category_id' => ['required', 'integer', 'exists:categorias,id'],
+            'instructor_id' => ['nullable', 'integer', 'exists:usuarios,id'],
+            'period_id' => ['nullable', 'integer', 'exists:periodos,id'],
             'hook' => ['required', 'string', 'max:255'],
             'description' => ['required', 'string'],
             'outcome' => ['required', 'string', 'max:255'],
@@ -502,7 +501,7 @@ class CurriculumApiController extends Controller
             'status' => ['required', 'string', 'in:draft,published,archived'],
             'cover_base64' => ['nullable', 'string'],
             'prerequisite_ids' => ['nullable', 'array'],
-            'prerequisite_ids.*' => ['integer', 'exists:courses,id'],
+            'prerequisite_ids.*' => ['integer', 'exists:cursos,id'],
         ]);
 
         if (!empty($validated['cover_base64'])) {
@@ -536,7 +535,7 @@ class CurriculumApiController extends Controller
         ])->save();
 
         if (array_key_exists('prerequisite_ids', $validated)) {
-            CoursePrerequisite::where('course_id', $course->id)->delete();
+            CoursePrerequisite::where('curso_id', $course->id)->delete();
             foreach (array_unique($validated['prerequisite_ids'] ?? []) as $pid) {
                 if ((int) $pid !== $course->id) {
                     CoursePrerequisite::create([
@@ -552,7 +551,7 @@ class CurriculumApiController extends Controller
 
         return response()->json([
             'ok' => true,
-            'course' => $course->load(['category', 'instructor:id,name', 'period', 'prerequisites:id,title,slug']),
+            'course' => $course->load(['category', 'instructor:id,nombres,apellidos', 'period', 'prerequisites:id,titulo,slug']),
             'message' => 'Datos de la oferta académica actualizados correctamente.',
         ]);
     }
@@ -582,11 +581,11 @@ class CurriculumApiController extends Controller
             'title' => ['required', 'string', 'min:2', 'max:160'],
             'description' => ['nullable', 'string', 'max:1000'],
             'position' => ['nullable', 'integer', 'min:1', 'max:99'],
-            'prerequisite_module_id' => ['nullable', 'integer', 'exists:course_modules,id'],
+            'prerequisite_module_id' => ['nullable', 'integer', 'exists:modulos,id'],
             'weight_pct' => ['nullable', 'integer', 'min:0', 'max:100'],
         ]);
 
-        $nextPos = $validated['position'] ?? (($course->modules()->max('position') ?? 0) + 1);
+        $nextPos = $validated['position'] ?? (($course->modules()->max('orden') ?? 0) + 1);
 
         $module = CourseModule::create([
             'course_id' => $course->id,
@@ -614,7 +613,7 @@ class CurriculumApiController extends Controller
             'title' => ['required', 'string', 'min:2', 'max:160'],
             'description' => ['nullable', 'string', 'max:1000'],
             'position' => ['required', 'integer', 'min:1', 'max:99'],
-            'prerequisite_module_id' => ['nullable', 'integer', 'exists:course_modules,id'],
+            'prerequisite_module_id' => ['nullable', 'integer', 'exists:modulos,id'],
             'weight_pct' => ['nullable', 'integer', 'min:0', 'max:100'],
         ]);
 
@@ -645,9 +644,9 @@ class CurriculumApiController extends Controller
 
         // Sincronizar también el estado de las subfases internas si el docente completó toda la fase
         if ($newState) {
-            $module->classes()->where('is_completed', false)->update([
-                'is_completed' => true,
-                'completed_at' => now(),
+            $module->classes()->where('completada', false)->update([
+                'completada' => true,
+                'completada_en' => now(),
             ]);
         }
 
@@ -701,7 +700,7 @@ class CurriculumApiController extends Controller
             'summary_light_text' => ['nullable', 'string', 'max:3000'],
         ]);
 
-        $nextPos = ($module->classes()->max('position') ?? 0) + 1;
+        $nextPos = ($module->classes()->max('orden') ?? 0) + 1;
 
         $cls = CourseClass::create([
             'module_id' => $module->id,
@@ -766,7 +765,7 @@ class CurriculumApiController extends Controller
 
         // Si todas las subfases de la fase quedan dictadas, marcar automáticamente la fase como completada
         $totalInMod = $module->classes()->count();
-        $doneInMod = $module->classes()->where('is_completed', true)->count();
+        $doneInMod = $module->classes()->where('completada', true)->count();
         $moduleCompleted = $totalInMod > 0 && $totalInMod === $doneInMod;
         $module->update([
             'is_completed' => $moduleCompleted,

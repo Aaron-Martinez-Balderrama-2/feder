@@ -17,7 +17,7 @@ class SocialLinkageApiController extends Controller
     public function indexOrganizations(): JsonResponse
     {
         $organizations = SocialOrganization::withCount('entrepreneurProfiles')
-            ->orderBy('name')
+            ->orderBy('nombre')
             ->get();
 
         return response()->json([
@@ -96,16 +96,16 @@ class SocialLinkageApiController extends Controller
     public function myProfile(Request $request): JsonResponse
     {
         $user = $request->user();
-        $profile = EntrepreneurProfile::with(['socialOrganization', 'verifier:id,name'])
-            ->where('user_id', $user->id)
+        $profile = EntrepreneurProfile::with(['socialOrganization', 'verifier:id,nombres,apellidos'])
+            ->where('usuario_id', $user->id)
             ->first();
 
         return response()->json([
             'ok' => true,
             'profile' => $profile,
-            'organizations' => SocialOrganization::where('agreement_status', 'activo')
-                ->orderBy('name')
-                ->get(['id', 'name', 'municipality', 'organization_type']),
+            'organizations' => SocialOrganization::where('estado', 'activo')
+                ->orderBy('nombre')
+                ->get(['id', 'nombre', 'municipio', 'tipo']),
         ]);
     }
 
@@ -114,7 +114,7 @@ class SocialLinkageApiController extends Controller
         $user = $request->user();
 
         $validated = $request->validate([
-            'social_organization_id' => ['nullable', 'integer', 'exists:social_organizations,id'],
+            'social_organization_id' => ['nullable', 'integer', 'exists:organizaciones,id'],
             'business_name' => ['required', 'string', 'min:2', 'max:150'],
             'sector' => ['required', 'string', 'max:80'],
             'business_stage' => ['required', 'string', 'in:idea,inicial,en_marcha,consolidacion'],
@@ -126,15 +126,15 @@ class SocialLinkageApiController extends Controller
         ]);
 
         $profile = EntrepreneurProfile::updateOrCreate(
-            ['user_id' => $user->id],
+            ['usuario_id' => $user->id],
             $validated
         );
 
-        AuditLog::record('update', 'entrepreneur_profiles', "Ficha de emprendimiento guardada: {$profile->business_name}");
+        AuditLog::record('update', 'emprendimientos', "Ficha de emprendimiento guardada: {$profile->nombre}");
 
         return response()->json([
             'ok' => true,
-            'profile' => $profile->load(['socialOrganization', 'verifier:id,name']),
+            'profile' => $profile->load(['socialOrganization', 'verifier:id,nombres,apellidos']),
             'message' => '¡Tu ficha de emprendimiento y vinculación social fue guardada con éxito!',
         ]);
     }
@@ -148,28 +148,27 @@ class SocialLinkageApiController extends Controller
         $sector = trim((string) $request->input('sector', ''));
 
         $query = EntrepreneurProfile::with([
-            'user:id,name,email,phone,city,gender,birth_date',
-            'socialOrganization:id,name,municipality',
-            'verifier:id,name',
+            'user:id,nombres,apellidos,correo,telefono,ciudad,genero,fecha_nacimiento',
+            'socialOrganization:id,nombre,municipio',
+            'verifier:id,nombres,apellidos',
         ]);
 
         if ($search !== '') {
-            $like = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            $query->where(function ($b) use ($search, $like) {
-                $b->where('business_name', $like, "%{$search}%")
-                  ->orWhere('municipality', $like, "%{$search}%")
-                  ->orWhereHas('user', fn ($u) => $u->where('name', $like, "%{$search}%"));
+            $query->where(function ($b) use ($search) {
+                $b->where('nombre', 'ilike', "%{$search}%")
+                  ->orWhere('municipio', 'ilike', "%{$search}%")
+                  ->orWhereHas('user', fn ($u) => $u->where('nombres', 'ilike', "%{$search}%")->orWhere('apellidos', 'ilike', "%{$search}%"));
             });
         }
 
         if ($sector !== '') {
-            $query->where('sector', $sector);
+            $query->where('rubro', $sector);
         }
 
         return response()->json([
             'ok' => true,
-            'profiles' => $query->orderByDesc('updated_at')->paginate(10)->withQueryString(),
-            'organizations' => SocialOrganization::withCount('entrepreneurProfiles')->orderBy('name')->get(),
+            'profiles' => $query->orderByDesc('actualizado_en')->paginate(10)->withQueryString(),
+            'organizations' => SocialOrganization::withCount('entrepreneurProfiles')->orderBy('nombre')->get(),
         ]);
     }
 
@@ -189,7 +188,7 @@ class SocialLinkageApiController extends Controller
 
         return response()->json([
             'ok' => true,
-            'profile' => $profile->load(['user:id,name,email', 'socialOrganization', 'verifier:id,name']),
+            'profile' => $profile->load(['user:id,nombres,apellidos,correo', 'socialOrganization', 'verifier:id,nombres,apellidos']),
             'message' => 'Ficha de vinculación social verificada oficialmente.',
         ]);
     }

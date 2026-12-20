@@ -24,27 +24,24 @@ class UserRbacApiController extends Controller
         $search = trim((string) $request->input('search', ''));
         $role = trim((string) $request->input('role', ''));
 
-        $query = User::with('entrepreneurProfile:id,user_id,business_name,sector');
+        $query = User::with(['roleModel:id,clave,nombre', 'entrepreneurProfile:id,usuario_id,nombre,rubro']);
 
         if ($search !== '') {
-            $like = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            $query->where(function ($b) use ($search, $like) {
-                $b->where('name', $like, "%{$search}%")
-                  ->orWhere('email', $like, "%{$search}%")
-                  ->orWhere('id_document', $like, "%{$search}%");
+            $query->where(function ($b) use ($search) {
+                $b->where('nombres', 'ilike', "%{$search}%")
+                  ->orWhere('apellidos', 'ilike', "%{$search}%")
+                  ->orWhere('correo', 'ilike', "%{$search}%")
+                  ->orWhere('ci', 'ilike', "%{$search}%");
             });
         }
 
         if ($role !== '') {
-            if ($role === 'participant') {
-                $query->whereIn('role', ['participant', 'student']);
-            } else {
-                $query->where('role', $role);
-            }
+            $claveRol = User::normalizarClaveRolBd($role);
+            $query->whereHas('roleModel', fn ($r) => $r->where('clave', $claveRol));
         }
 
         $users = $query->orderByDesc('id')->paginate(10)->withQueryString();
-        $roles = Role::orderBy('id')->get(['id', 'slug', 'name', 'description']);
+        $roles = Role::orderBy('id')->get(['id', 'clave', 'nombre', 'descripcion']);
 
         return response()->json([
             'ok' => true,
@@ -57,10 +54,10 @@ class UserRbacApiController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'min:3', 'max:120'],
-            'email' => ['required', 'string', 'email', 'max:160', 'unique:users,email'],
+            'email' => ['required', 'string', 'email', 'max:150', 'unique:usuarios,correo'],
             'password' => ['required', 'string', 'min:8'],
             'role' => ['required', 'string', 'in:admin,director,instructor,participant'],
-            'id_document' => ['nullable', 'string', 'max:100'],
+            'id_document' => ['nullable', 'string', 'max:20', 'unique:usuarios,ci'],
             'phone' => ['nullable', 'string', 'max:100'],
             'birth_date' => ['nullable', 'date'],
             'city' => ['nullable', 'string', 'max:100'],
@@ -69,7 +66,7 @@ class UserRbacApiController extends Controller
             'profile_picture_base64' => ['nullable', 'string'],
         ]);
 
-        $roleModel = Role::where('slug', $validated['role'])->first();
+        $roleModel = Role::where('clave', User::normalizarClaveRolBd($validated['role']))->first();
 
         $user = User::create([
             'name' => $validated['name'],
@@ -105,10 +102,10 @@ class UserRbacApiController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'min:3', 'max:120'],
-            'email' => ['required', 'string', 'email', 'max:160', Rule::unique('users', 'email')->ignore($user->id)],
+            'email' => ['required', 'string', 'email', 'max:150', Rule::unique('usuarios', 'correo')->ignore($user->id)],
             'password' => ['nullable', 'string', 'min:8'],
             'role' => ['required', 'string', 'in:admin,director,instructor,participant'],
-            'id_document' => ['nullable', 'string', 'max:100'],
+            'id_document' => ['nullable', 'string', 'max:20', Rule::unique('usuarios', 'ci')->ignore($user->id)],
             'phone' => ['nullable', 'string', 'max:100'],
             'birth_date' => ['nullable', 'date'],
             'city' => ['nullable', 'string', 'max:100'],
@@ -126,7 +123,7 @@ class UserRbacApiController extends Controller
             ], 422);
         }
 
-        $roleModel = Role::where('slug', $validated['role'])->first();
+        $roleModel = Role::where('clave', User::normalizarClaveRolBd($validated['role']))->first();
 
         $user->name = $validated['name'];
         $user->email = mb_strtolower($validated['email']);
@@ -200,10 +197,10 @@ class UserRbacApiController extends Controller
     {
         return response()->json([
             'ok' => true,
-            'roles' => Role::with('permissions:id,slug')->orderBy('id')->get(),
-            'permissions' => Permission::orderBy('module')->orderBy('id')->get(),
-            'menus' => MenuItem::orderBy('sort_order')->orderBy('id')->get(),
-            'settings' => Setting::pluck('setting_value', 'setting_key')->toArray(),
+            'roles' => Role::with('permissions:id,clave')->orderBy('id')->get(),
+            'permissions' => Permission::orderBy('modulo')->orderBy('id')->get(),
+            'menus' => MenuItem::with('permission:id,clave')->orderBy('orden')->orderBy('id')->get(),
+            'settings' => Setting::mapaCompleto(),
         ]);
     }
 
@@ -211,7 +208,7 @@ class UserRbacApiController extends Controller
     {
         $validated = $request->validate([
             'permission_ids' => ['present', 'array'],
-            'permission_ids.*' => ['integer', 'exists:permissions,id'],
+            'permission_ids.*' => ['integer', 'exists:permisos,id'],
         ]);
 
         if ($role->slug === 'admin') {
@@ -222,11 +219,11 @@ class UserRbacApiController extends Controller
 
         User::forgetRolePermissionsCache($role->slug);
         PortalApiController::forgetBootstrapCache();
-        AuditLog::record('update', 'rbac_matrix', "Actualización de permisos del rol {$role->name}");
+        AuditLog::record('update', 'rol_permiso', "Actualización de permisos del rol {$role->name}");
 
         return response()->json([
             'ok' => true,
-            'role' => $role->load('permissions:id,slug'),
+            'role' => $role->load('permissions:id,clave'),
             'message' => "Permisos del rol «{$role->name}» actualizados correctamente.",
         ]);
     }
@@ -337,7 +334,7 @@ class UserRbacApiController extends Controller
 
         return response()->json([
             'ok' => true,
-            'settings' => Setting::pluck('setting_value', 'setting_key')->toArray(),
+            'settings' => Setting::mapaCompleto(),
             'message' => 'Configuración institucional guardada correctamente.',
         ]);
     }
@@ -350,32 +347,31 @@ class UserRbacApiController extends Controller
         $eventType = trim((string) $request->input('event_type', ''));
         $search = trim((string) $request->input('search', ''));
 
-        $query = AuditLog::with('user:id,name,email,role');
+        $query = AuditLog::with('user:id,nombres,apellidos,correo,rol_id');
 
         if ($eventType !== '') {
-            $query->where('event_type', $eventType);
+            $query->where('evento', $eventType);
         }
 
         if ($search !== '') {
-            $like = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            $query->where(function ($b) use ($search, $like) {
-                $b->where('resource', $like, "%{$search}%")
-                  ->orWhere('action_detail', $like, "%{$search}%")
-                  ->orWhere('ip_address', $like, "%{$search}%")
-                  ->orWhere('email_attempted', $like, "%{$search}%");
+            $query->where(function ($b) use ($search) {
+                $b->where('recurso', 'ilike', "%{$search}%")
+                  ->orWhere('detalle', 'ilike', "%{$search}%")
+                  ->orWhere('ip', 'ilike', "%{$search}%")
+                  ->orWhere('correo_origen', 'ilike', "%{$search}%");
             });
         }
 
         $logs = $query->orderByDesc('id')->paginate(10)->withQueryString();
 
         $summary = [
-            'logins_success' => AuditLog::where('event_type', 'login_success')->count(),
-            'logins_failed' => AuditLog::where('event_type', 'login_failed')->count(),
-            'access_denied' => AuditLog::where('event_type', 'access_denied')->count(),
-            'top_routes' => DB::table('page_visits')
-                ->orderByDesc('hits_count')
+            'logins_success' => AuditLog::where('evento', 'login_success')->count(),
+            'logins_failed' => AuditLog::where('evento', 'login_failed')->count(),
+            'access_denied' => AuditLog::where('evento', 'access_denied')->count(),
+            'top_routes' => DB::table('visitas')
+                ->orderByDesc('total')
                 ->limit(6)
-                ->get(['page_path', 'page_title', 'hits_count', 'last_visited_at']),
+                ->get(['ruta as page_path', 'titulo as page_title', 'total as hits_count', 'ultima_visita as last_visited_at']),
         ];
 
         return response()->json([

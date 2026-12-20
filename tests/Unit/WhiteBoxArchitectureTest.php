@@ -5,14 +5,14 @@ namespace Tests\Unit;
 use App\Http\Middleware\SanitizeInputMiddleware;
 use App\Models\Category;
 use App\Models\Course;
+use App\Models\CourseClass;
+use App\Models\CourseModule;
 use App\Models\CoursePrerequisite;
 use App\Models\Enrollment;
 use App\Models\ForumReply;
 use App\Models\ForumThread;
 use App\Models\PageVisit;
 use App\Models\PageVisitLog;
-use App\Models\PaymentPlan;
-use App\Models\PaymentTransaction;
 use App\Models\UsageSession;
 use App\Models\User;
 use App\Services\EnrollmentService;
@@ -58,86 +58,77 @@ class WhiteBoxArchitectureTest extends TestCase
     {
         DB::beginTransaction();
         try {
-            $user = User::where('email', 'estudiante@feder.edu.bo')->firstOrFail();
+            $user = User::where('correo', 'estudiante@feder.edu.bo')->firstOrFail();
             $course = Course::firstOrFail();
+            $module = $course->modules()->firstOrFail();
 
-            // Trigger 1: trg_increment_page_visits
+            // Trigger 1: trg_contar_visitas
             $testPath = '/ruta-prueba-trigger-' . Str::lower(Str::random(6));
-            PageVisitLog::create(['page_path' => $testPath, 'page_title' => 'Test Trigger', 'ip_address' => '127.0.0.1']);
-            PageVisitLog::create(['page_path' => $testPath, 'page_title' => 'Test Trigger', 'ip_address' => '127.0.0.1']);
+            PageVisitLog::create(['ruta' => $testPath, 'titulo' => 'Test Trigger', 'ip' => '127.0.0.1']);
+            PageVisitLog::create(['ruta' => $testPath, 'titulo' => 'Test Trigger', 'ip' => '127.0.0.1']);
 
-            $visitCounter = PageVisit::find($testPath);
+            $visitCounter = PageVisit::where('ruta', $testPath)->first();
             $this->assertNotNull($visitCounter);
-            $this->assertEquals(2, $visitCounter->hits_count);
+            $this->assertEquals(2, $visitCounter->total);
 
-            // Trigger 2: trg_sync_payment_plan_totals
-            $plan = PaymentPlan::create([
-                'user_id' => $user->id,
-                'course_id' => $course->id,
-                'plan_type' => 'cuotas',
-                'total_amount' => 300.00,
-                'installments_total' => 2,
-                'status' => 'pendiente',
-            ]);
-
-            PaymentTransaction::create([
-                'payment_plan_id' => $plan->id,
-                'user_id' => $user->id,
-                'installment_number' => 1,
-                'amount' => 150.00,
-                'reference_code' => 'TRG-TX-' . Str::upper(Str::random(6)),
-                'payment_status' => 'completado',
-            ]);
-
-            $plan->refresh();
-            $this->assertEquals(150.0, $plan->paid_amount);
-            $this->assertEquals(1, $plan->installments_paid);
-            $this->assertEquals('parcial', $plan->status);
-
-            PaymentTransaction::create([
-                'payment_plan_id' => $plan->id,
-                'user_id' => $user->id,
-                'installment_number' => 2,
-                'amount' => 150.00,
-                'reference_code' => 'TRG-TX-' . Str::upper(Str::random(6)),
-                'payment_status' => 'completado',
-            ]);
-
-            $plan->refresh();
-            $this->assertEquals(300.0, $plan->paid_amount);
-            $this->assertEquals(2, $plan->installments_paid);
-            $this->assertEquals('pagado', $plan->status);
-
-            // Trigger 3: trg_sync_user_active_seconds
+            // Vista v_tiempo_usuarios + UNIQUE NULLS NOT DISTINCT en sesiones_uso
             $beforeSecs = (int) $user->total_active_seconds;
             UsageSession::create([
-                'user_id' => $user->id,
-                'course_id' => null,
-                'session_date' => '2025-01-01',
-                'seconds_spent' => 180,
-                'pings_count' => 6,
+                'usuario_id' => $user->id,
+                'curso_id' => null,
+                'fecha' => '2025-01-01',
+                'segundos' => 180,
+                'latidos' => 6,
             ]);
-            $user->refresh();
             $this->assertEquals($beforeSecs + 180, (int) $user->total_active_seconds);
 
-            // Trigger 4: trg_sync_forum_replies_count
+            // Trigger 2: trg_contar_respuestas
             $thread = ForumThread::create([
-                'course_id' => $course->id,
-                'user_id' => $user->id,
-                'title' => 'Pregunta Trigger',
-                'body' => 'Contenido de prueba',
+                'modulo_id' => $module->id,
+                'usuario_id' => $user->id,
+                'titulo' => 'Pregunta Trigger',
+                'cuerpo' => 'Contenido de prueba',
             ]);
-            $this->assertEquals(0, $thread->replies_count);
+            $this->assertEquals(0, (int) $thread->fresh()->total_respuestas);
 
             $reply = ForumReply::create([
-                'thread_id' => $thread->id,
-                'user_id' => $user->id,
-                'body' => 'Respuesta automática',
+                'hilo_id' => $thread->id,
+                'usuario_id' => $user->id,
+                'cuerpo' => 'Respuesta automática',
             ]);
-            $this->assertEquals(1, $thread->fresh()->replies_count);
+            $this->assertEquals(1, (int) $thread->fresh()->total_respuestas);
 
             $reply->delete();
-            $this->assertEquals(0, $thread->fresh()->replies_count);
+            $this->assertEquals(0, (int) $thread->fresh()->total_respuestas);
+
+            // Trigger 3: trg_validar_cupo_curso (bloquea sobrecupo incluso por INSERT directo)
+            $cat = Category::firstOrFail();
+            $small = Course::create([
+                'categoria_id' => $cat->id,
+                'titulo' => 'Curso Cupo 1 Trigger',
+                'slug' => 'trg-cupo-' . Str::lower(Str::random(5)),
+                'resumen' => 'R',
+                'descripcion' => 'D',
+                'objetivo' => 'O',
+                'cupo_minimo' => 1,
+                'cupo_maximo' => 1,
+                'fecha_inicio' => now()->format('Y-m-d'),
+                'fecha_fin' => now()->addDays(10)->format('Y-m-d'),
+                'estado' => 'publicado',
+            ]);
+            $uExtra = User::where('correo', 'emprendedor@feder.edu.bo')->firstOrFail();
+            Enrollment::create(['usuario_id' => $user->id, 'curso_id' => $small->id, 'estado' => 'activa']);
+            $blockedByTrigger = false;
+            try {
+                DB::table('inscripciones')->insert([
+                    'usuario_id' => $uExtra->id,
+                    'curso_id' => $small->id,
+                    'estado' => 'activa',
+                ]);
+            } catch (\Throwable) {
+                $blockedByTrigger = true;
+            }
+            $this->assertTrue($blockedByTrigger, 'El trigger trg_validar_cupo_curso debe bloquear sobrecupo.');
         } finally {
             DB::rollBack();
         }
@@ -212,11 +203,10 @@ class WhiteBoxArchitectureTest extends TestCase
             Enrollment::create(['user_id' => $u1->id, 'course_id' => $baseCourse->id, 'status' => 'completed']);
             Enrollment::create(['user_id' => $u2->id, 'course_id' => $baseCourse->id, 'status' => 'completed']);
 
-            // Rama B: Inscripción exitosa con plan de 2 cuotas
-            $resOk = $service->enroll($u1->id, $targetCourse->id, ['plan_type' => 'cuotas', 'installments_total' => 2]);
+            // Rama B: Inscripción gratuita exitosa (sin pagos)
+            $resOk = $service->enroll($u1->id, $targetCourse->id);
             $this->assertTrue($resOk['ok']);
             $this->assertEquals('enrolled', $resOk['code']);
-            $this->assertEquals('parcial', $resOk['payment_plan']->status);
 
             // Rama C: Usuario ya inscrito recibe 'already' aunque el cupo esté lleno
             $resAlready = $service->enroll($u1->id, $targetCourse->id);
@@ -228,8 +218,11 @@ class WhiteBoxArchitectureTest extends TestCase
             $this->assertFalse($resFull['ok']);
             $this->assertEquals('full', $resFull['code']);
 
-            // Rama E: Corte por avance >= 50%
-            $targetCourse->update(['capacity' => 5, 'progress_pct' => 50]);
+            // Rama E: Corte por avance >= 50% (calculado desde v_progreso_cursos)
+            $targetCourse->update(['cupo_maximo' => 5]);
+            $mod = CourseModule::create(['curso_id' => $targetCourse->id, 'titulo' => 'Fase 1', 'orden' => 1]);
+            CourseClass::create(['modulo_id' => $mod->id, 'titulo' => 'C1', 'orden' => 1, 'completada' => true]);
+            CourseClass::create(['modulo_id' => $mod->id, 'titulo' => 'C2', 'orden' => 2, 'completada' => false]);
             $resCutoff = $service->enroll($u2->id, $targetCourse->id);
             $this->assertFalse($resCutoff['ok']);
             $this->assertEquals('cutoff_reached', $resCutoff['code']);

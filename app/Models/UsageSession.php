@@ -2,38 +2,47 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\MapeaApi;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class UsageSession extends Model
 {
-    protected $fillable = [
-        'user_id',
-        'course_id',
-        'session_date',
-        'seconds_spent',
-        'pings_count',
-        'last_path',
-        'last_ping_at',
+    use MapeaApi;
+
+    protected $table = 'sesiones_uso';
+    public const CREATED_AT = 'creado_en';
+    public const UPDATED_AT = 'actualizado_en';
+
+    protected $fillable = ['usuario_id', 'curso_id', 'fecha', 'segundos', 'latidos', 'ultima_ruta', 'ultimo_latido'];
+
+    protected array $mapaApi = [
+        'user_id' => 'usuario_id',
+        'course_id' => 'curso_id',
+        'session_date' => 'fecha',
+        'seconds_spent' => 'segundos',
+        'pings_count' => 'latidos',
+        'last_path' => 'ultima_ruta',
+        'last_ping_at' => 'ultimo_latido',
     ];
 
     protected function casts(): array
     {
         return [
-            'session_date' => 'date',
-            'seconds_spent' => 'integer',
-            'pings_count' => 'integer',
-            'last_ping_at' => 'datetime',
+            'fecha' => 'date',
+            'segundos' => 'integer',
+            'latidos' => 'integer',
+            'ultimo_latido' => 'datetime',
         ];
     }
 
     public function user(): BelongsTo
     {
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class, 'usuario_id');
     }
 
     public function course(): BelongsTo
     {
-        return $this->belongsTo(Course::class);
+        return $this->belongsTo(Course::class, 'curso_id');
     }
 }

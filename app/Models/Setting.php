@@ -2,38 +2,47 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Factories\HasFactory;
+use App\Models\Concerns\MapeaApi;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 
 class Setting extends Model
 {
-    use HasFactory;
+    use MapeaApi;
 
-    protected $primaryKey = 'setting_key';
+    protected $table = 'ajustes';
+    protected $primaryKey = 'clave';
     public $incrementing = false;
     protected $keyType = 'string';
+    public const CREATED_AT = 'creado_en';
+    public const UPDATED_AT = 'actualizado_en';
 
-    protected $fillable = [
-        'setting_key',
-        'setting_value',
+    protected $fillable = ['clave', 'valor'];
+
+    protected array $mapaApi = [
+        'setting_key' => 'clave',
+        'setting_value' => 'valor',
     ];
 
     public static function getVal(string $key, ?string $default = null): ?string
     {
         return Cache::remember("setting_{$key}", 3600, function () use ($key, $default) {
             $setting = static::find($key);
-            return $setting ? $setting->setting_value : $default;
+            return $setting ? $setting->valor : $default;
         });
     }
 
     public static function setVal(string $key, ?string $value): void
     {
         Cache::forget("setting_{$key}");
-
         static::updateOrCreate(
-            ['setting_key' => $key],
-            ['setting_value' => $value ?? '']
+            ['clave' => $key],
+            ['valor' => $value ?? '']
         );
+    }
+
+    public static function mapaCompleto(): array
+    {
+        return static::pluck('valor', 'clave')->toArray();
     }
 }
