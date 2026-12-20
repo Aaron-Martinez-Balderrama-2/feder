@@ -323,7 +323,7 @@ export function AppShell({ children, pageTitle = 'FEDER' }) {
 
   // Menú dinámico renderizado estrictamente desde la base de datos (menu_items filtrados por permisos del rol activo)
   const effectiveMenus = (Array.isArray(menus) ? menus : []).filter(
-    (m) => !['/', '/pagos', '/verificar'].includes(m.route_path)
+    (m) => !['/', '/verificar'].includes(m.route_path)
   );
 
   const workspaceMenus = effectiveMenus.filter((m) => m.section !== 'management');

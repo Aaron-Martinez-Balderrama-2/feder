@@ -27,7 +27,7 @@ class EvaluationCertificateApiController extends Controller
         CurriculumApiController::authorizeCourseOperation($request->user(), $course);
 
         $validated = $request->validate([
-            'module_id' => ['required', 'integer', 'exists:course_modules,id'],
+            'module_id' => ['required', 'integer', 'exists:modulos,id'],
             'title' => ['required', 'string', 'min:3', 'max:160'],
             'instructions' => ['nullable', 'string', 'max:1500'],
             'passing_score' => ['required', 'numeric', 'min:10', 'max:100'],
@@ -69,7 +69,7 @@ class EvaluationCertificateApiController extends Controller
 
             return response()->json([
                 'ok' => true,
-                'evaluation' => $eval->load('questions'),
+                'evaluation' => $eval->load('questions.optionRecords'),
                 'message' => 'Evaluación de módulo creada con calificación automática habilitada.',
             ], 201);
         });
@@ -80,7 +80,7 @@ class EvaluationCertificateApiController extends Controller
         CurriculumApiController::authorizeCourseOperation($request->user(), $evaluation->course);
 
         $validated = $request->validate([
-            'module_id' => ['required', 'integer', 'exists:course_modules,id'],
+            'module_id' => ['required', 'integer', 'exists:modulos,id'],
             'title' => ['required', 'string', 'min:3', 'max:160'],
             'instructions' => ['nullable', 'string', 'max:1500'],
             'passing_score' => ['required', 'numeric', 'min:10', 'max:100'],
@@ -121,7 +121,7 @@ class EvaluationCertificateApiController extends Controller
 
             return response()->json([
                 'ok' => true,
-                'evaluation' => $evaluation->load('questions'),
+                'evaluation' => $evaluation->load('questions.optionRecords'),
                 'message' => 'Evaluación y preguntas actualizadas correctamente.',
             ]);
         });
@@ -149,9 +149,9 @@ class EvaluationCertificateApiController extends Controller
         $user = $request->user();
         $course = $evaluation->course;
 
-        $enrolled = Enrollment::where('user_id', $user->id)
-            ->where('course_id', $course->id)
-            ->whereIn('status', ['active', 'completed'])
+        $enrolled = Enrollment::where('usuario_id', $user->id)
+            ->where('curso_id', $course->id)
+            ->whereIn('estado', ['activa', 'completada'])
             ->exists();
 
         if (!$enrolled && !$user->isAdmin() && !$user->isInstructor()) {
@@ -175,7 +175,7 @@ class EvaluationCertificateApiController extends Controller
             'answers' => ['required', 'array'],
         ]);
 
-        $questions = $evaluation->questions()->orderBy('position')->get();
+        $questions = $evaluation->questions()->with('optionRecords')->orderBy('orden')->get();
         $earnedPoints = 0.0;
         $maxPoints = 0.0;
         $feedback = [];
@@ -201,34 +201,38 @@ class EvaluationCertificateApiController extends Controller
         $percentage = $maxPoints > 0 ? round(($earnedPoints / $maxPoints) * 100, 2) : 0.0;
         $passed = $percentage >= (float) $evaluation->passing_score;
 
-        // Transacción por usuario (bloquea matrícula o usuario) para evitar carrera TOCTOU en max_attempts
-        $attempt = DB::transaction(function () use ($user, $course, $evaluation, $validated, $earnedPoints, $maxPoints, $percentage, $passed) {
-            $lockedEnrollment = Enrollment::where('user_id', $user->id)
-                ->where('course_id', $course->id)
+        // Transacción por usuario (bloquea matrícula) para evitar carrera TOCTOU en max_intentos
+        $attempt = DB::transaction(function () use ($user, $course, $evaluation, $validated, $earnedPoints, $maxPoints, $passed) {
+            $lockedEnrollment = Enrollment::where('usuario_id', $user->id)
+                ->where('curso_id', $course->id)
                 ->lockForUpdate()
                 ->first();
 
             if (!$lockedEnrollment) {
-                \App\Models\User::where('id', $user->id)->lockForUpdate()->first();
+                $lockedEnrollment = Enrollment::create([
+                    'usuario_id' => $user->id,
+                    'curso_id' => $course->id,
+                    'estado' => 'activa',
+                    'inscrito_en' => now(),
+                ]);
             }
 
-            $previousCount = EvaluationAttempt::where('evaluation_id', $evaluation->id)
-                ->where('user_id', $user->id)
+            $previousCount = EvaluationAttempt::where('evaluacion_id', $evaluation->id)
+                ->where('inscripcion_id', $lockedEnrollment->id)
                 ->count();
 
-            if ($previousCount >= (int) $evaluation->max_attempts) {
+            if ($previousCount >= (int) $evaluation->max_intentos) {
                 return null;
             }
 
             return EvaluationAttempt::create([
-                'evaluation_id' => $evaluation->id,
-                'user_id' => $user->id,
+                'evaluacion_id' => $evaluation->id,
+                'inscripcion_id' => $lockedEnrollment->id,
                 'answers' => $validated['answers'],
-                'score' => round($earnedPoints, 2),
-                'max_score' => round($maxPoints, 2),
-                'percentage' => $percentage,
-                'passed' => $passed,
-                'submitted_at' => now(),
+                'puntaje' => round($earnedPoints, 2),
+                'puntaje_max' => max(1, round($maxPoints, 2)),
+                'aprobado' => $passed,
+                'enviado_en' => now(),
             ]);
         }, 3);
 
@@ -262,9 +266,9 @@ class EvaluationCertificateApiController extends Controller
     public function saveFairParticipation(Request $request, Course $course): JsonResponse
     {
         $user = $request->user();
-        $enrollment = Enrollment::where('user_id', $user->id)
-            ->where('course_id', $course->id)
-            ->whereIn('status', ['active', 'completed'])
+        $enrollment = Enrollment::where('usuario_id', $user->id)
+            ->where('curso_id', $course->id)
+            ->whereIn('estado', ['activa', 'completada'])
             ->first();
 
         if (!$enrollment && !$user->isAdmin() && !$user->isInstructor()) {
@@ -274,18 +278,26 @@ class EvaluationCertificateApiController extends Controller
             ], 403);
         }
 
+        if (!$enrollment) {
+            $enrollment = Enrollment::create([
+                'usuario_id' => $user->id,
+                'curso_id' => $course->id,
+                'estado' => 'activa',
+                'inscrito_en' => now(),
+            ]);
+        }
+
         $validated = $request->validate([
-            'project_title' => ['required', 'string', 'min:3', 'max:180'],
-            'fair_location' => ['nullable', 'string', 'max:160'],
+            'project_title' => ['required', 'string', 'min:3', 'max:160'],
+            'fair_location' => ['nullable', 'string', 'max:150'],
         ]);
 
         $fair = FairParticipation::updateOrCreate(
-            ['course_id' => $course->id, 'user_id' => $user->id],
+            ['inscripcion_id' => $enrollment->id],
             [
-                'enrollment_id' => $enrollment?->id,
-                'project_title' => $validated['project_title'],
-                'fair_location' => $validated['fair_location'] ?? 'Feria Empresarial Productiva FEDER',
-                'fair_date' => $course->end_date?->format('Y-m-d') ?? now()->addDays(10)->format('Y-m-d'),
+                'proyecto' => $validated['project_title'],
+                'lugar' => $validated['fair_location'] ?? 'Feria Empresarial Productiva FEDER',
+                'fecha' => $course->fecha_fin?->format('Y-m-d') ?? now()->addDays(10)->format('Y-m-d'),
             ]
         );
 
@@ -301,35 +313,37 @@ class EvaluationCertificateApiController extends Controller
         CurriculumApiController::authorizeCourseOperation($request->user(), $course);
 
         $validated = $request->validate([
-            'user_id' => ['required', 'integer', 'exists:users,id'],
-            'project_title' => ['required', 'string', 'max:180'],
-            'stand_code' => ['nullable', 'string', 'max:40'],
+            'user_id' => ['required', 'integer', 'exists:usuarios,id'],
+            'project_title' => ['required', 'string', 'max:160'],
+            'stand_code' => ['nullable', 'string', 'max:30'],
             'rubric_score' => ['required', 'numeric', 'min:0', 'max:100'],
             'participation_status' => ['required', 'string', 'in:registrado,participo,destacado,pendiente'],
             'evaluator_feedback' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $enrollment = Enrollment::where('course_id', $course->id)->where('user_id', $validated['user_id'])->first();
+        $enrollment = Enrollment::firstOrCreate(
+            ['curso_id' => $course->id, 'usuario_id' => $validated['user_id']],
+            ['estado' => 'activa', 'inscrito_en' => now()]
+        );
 
         $fair = FairParticipation::updateOrCreate(
-            ['course_id' => $course->id, 'user_id' => $validated['user_id']],
+            ['inscripcion_id' => $enrollment->id],
             [
-                'enrollment_id' => $enrollment?->id,
-                'project_title' => $validated['project_title'],
-                'stand_code' => $validated['stand_code'] ?? null,
-                'fair_date' => now()->format('Y-m-d'),
-                'rubric_score' => $validated['rubric_score'],
-                'participation_status' => $validated['participation_status'],
-                'evaluator_feedback' => $validated['evaluator_feedback'] ?? null,
-                'evaluated_by' => $request->user()->id,
+                'proyecto' => $validated['project_title'],
+                'stand' => $validated['stand_code'] ?? null,
+                'fecha' => now()->format('Y-m-d'),
+                'puntaje' => $validated['rubric_score'],
+                'estado' => $validated['participation_status'],
+                'observaciones' => $validated['evaluator_feedback'] ?? null,
+                'evaluado_por' => $request->user()->id,
             ]
         );
 
-        AuditLog::record('update', 'fair_participations', "Calificación de Feria en curso #{$course->id} para usuario #{$validated['user_id']}: {$validated['rubric_score']} pts");
+        AuditLog::record('update', 'ferias', "Calificación de Feria en curso #{$course->id} para usuario #{$validated['user_id']}: {$validated['rubric_score']} pts");
 
         return response()->json([
             'ok' => true,
-            'fair' => $fair->load('user:id,name,email'),
+            'fair' => $fair->load(['enrollment', 'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.correo']),
             'message' => 'Evaluación de participación en Feria guardada correctamente.',
         ]);
     }
@@ -342,27 +356,26 @@ class EvaluationCertificateApiController extends Controller
         CurriculumApiController::authorizeCourseOperation($request->user(), $course);
 
         $validated = $request->validate([
-            'user_id' => ['required', 'integer', 'exists:users,id'],
+            'user_id' => ['required', 'integer', 'exists:usuarios,id'],
             'final_grade' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'attendance_pct' => ['nullable', 'integer', 'min:0', 'max:100'],
             'hours_completed' => ['nullable', 'integer', 'min:1', 'max:1000'],
             'printable_file' => ['nullable', 'file', 'max:10240', 'mimes:pdf,jpg,jpeg,png,webp'],
         ]);
 
-        $enrollment = Enrollment::where('course_id', $course->id)
-            ->where('user_id', $validated['user_id'])
-            ->first();
+        $enrollment = Enrollment::firstOrCreate(
+            ['curso_id' => $course->id, 'usuario_id' => $validated['user_id']],
+            ['estado' => 'completada', 'inscrito_en' => now(), 'completado_en' => now()]
+        );
 
-        if ($enrollment && $enrollment->status !== 'completed') {
+        if ($enrollment->estado !== 'completada') {
             $enrollment->update([
-                'status' => 'completed',
-                'completed_at' => now(),
+                'estado' => 'completada',
+                'completado_en' => now(),
             ]);
         }
 
-        $existing = Certificate::where('course_id', $course->id)
-            ->where('user_id', $validated['user_id'])
-            ->first();
+        $existing = Certificate::where('inscripcion_id', $enrollment->id)->first();
 
         $customFilePath = $existing?->custom_file_path;
         if ($request->hasFile('printable_file')) {
@@ -383,25 +396,24 @@ class EvaluationCertificateApiController extends Controller
         $code = $existing?->verification_code ?: ('FEDER-' . date('Y') . '-' . strtoupper(Str::random(6)));
 
         $cert = Certificate::updateOrCreate(
-            ['course_id' => $course->id, 'user_id' => $validated['user_id']],
+            ['inscripcion_id' => $enrollment->id],
             [
-                'verification_code' => $code,
-                'enrollment_id' => $enrollment?->id,
-                'issued_by' => $request->user()->id,
-                'final_grade' => $validated['final_grade'] ?? $existing?->final_grade ?? 85.0,
-                'attendance_pct' => $validated['attendance_pct'] ?? $existing?->attendance_pct ?? 100,
-                'hours_completed' => $validated['hours_completed'] ?? $course->hours_duration ?? 60,
-                'custom_file_path' => $customFilePath,
-                'status' => 'valid',
-                'issued_at' => $existing?->issued_at ?? now(),
+                'codigo_qr' => $code,
+                'emitido_por' => $request->user()->id,
+                'nota_final' => $validated['final_grade'] ?? $existing?->nota_final ?? 85.0,
+                'asistencia_pct' => $validated['attendance_pct'] ?? $existing?->asistencia_pct ?? 100,
+                'horas' => $validated['hours_completed'] ?? $course->horas ?? 60,
+                'archivo' => $customFilePath,
+                'estado' => 'valido',
+                'emitido_en' => $existing?->emitido_en ?? now(),
             ]
         );
 
-        AuditLog::record('certificate_issue', 'certificates', "Emisión/subida de certificado {$cert->verification_code} en curso #{$course->id}");
+        AuditLog::record('certificate_issue', 'certificados', "Emisión/subida de certificado {$cert->codigo_qr} en curso #{$course->id}");
 
         return response()->json([
             'ok' => true,
-            'certificate' => $cert->load(['user:id,name,email,id_document', 'course:id,title,hours_duration', 'issuer:id,name']),
+            'certificate' => $cert->load(['enrollment', 'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.correo,usuarios.ci', 'course:cursos.id,cursos.titulo,cursos.horas', 'issuer:id,nombres,apellidos']),
             'message' => '¡Certificado emitido y habilitado para descarga e impresión del participante!',
         ]);
     }
@@ -413,35 +425,39 @@ class EvaluationCertificateApiController extends Controller
         $courseId = $request->input('course_id');
         $status = trim((string) $request->input('status', ''));
 
-        $like = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-
         $query = Certificate::with([
-            'user:id,name,email,id_document',
-            'course:id,title,slug,hours_duration,instructor_id',
-            'issuer:id,name',
+            'enrollment',
+            'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.correo,usuarios.ci',
+            'course:cursos.id,cursos.titulo,cursos.slug,cursos.horas,cursos.instructor_id',
+            'issuer:id,nombres,apellidos',
         ]);
 
         if ($user->isInstructor() && !$user->isAdmin() && !$user->isDirector()) {
-            $query->whereHas('course', fn ($c) => $c->where('instructor_id', $user->id));
+            $query->whereHas('enrollment.course', fn ($c) => $c->where('instructor_id', $user->id));
         }
 
         if ($courseId) {
-            $query->where('course_id', (int) $courseId);
+            $query->whereHas('enrollment', fn ($e) => $e->where('curso_id', (int) $courseId));
         }
 
         if ($status !== '') {
-            $query->where('status', $status);
+            $estadoBd = match ($status) {
+                'valid' => 'valido',
+                'revoked' => 'revocado',
+                default => $status,
+            };
+            $query->where('estado', $estadoBd);
         }
 
         if ($search !== '') {
-            $query->where(function ($b) use ($search, $like) {
-                $b->where('verification_code', $like, "%{$search}%")
-                  ->orWhereHas('user', fn ($u) => $u->where('name', $like, "%{$search}%")->orWhere('id_document', $like, "%{$search}%"))
-                  ->orWhereHas('course', fn ($c) => $c->where('title', $like, "%{$search}%"));
+            $query->where(function ($b) use ($search) {
+                $b->where('codigo_qr', 'ilike', "%{$search}%")
+                  ->orWhereHas('enrollment.user', fn ($u) => $u->where('nombres', 'ilike', "%{$search}%")->orWhere('apellidos', 'ilike', "%{$search}%")->orWhere('ci', 'ilike', "%{$search}%"))
+                  ->orWhereHas('enrollment.course', fn ($c) => $c->where('titulo', 'ilike', "%{$search}%"));
             });
         }
 
-        $coursesQuery = Course::orderBy('title');
+        $coursesQuery = Course::orderBy('titulo');
         if ($user->isInstructor() && !$user->isAdmin() && !$user->isDirector()) {
             $coursesQuery->where('instructor_id', $user->id);
         }
@@ -449,9 +465,9 @@ class EvaluationCertificateApiController extends Controller
         return response()->json([
             'ok' => true,
             'certificates' => $query->orderByDesc('id')->paginate(10)->withQueryString(),
-            'courses' => $coursesQuery->get(['id', 'title', 'hours_duration']),
-            'participants' => \App\Models\User::where('is_active', true)->orderBy('name')->get(['id', 'name', 'email', 'id_document', 'role']),
-            'settings' => Setting::pluck('setting_value', 'setting_key')->toArray(),
+            'courses' => $coursesQuery->get(['id', 'titulo', 'horas']),
+            'participants' => \App\Models\User::with('roleModel:id,clave')->where('activo', true)->orderBy('nombres')->get(['id', 'nombres', 'apellidos', 'correo', 'ci', 'rol_id']),
+            'settings' => Setting::mapaCompleto(),
         ]);
     }
 
@@ -460,8 +476,8 @@ class EvaluationCertificateApiController extends Controller
         CurriculumApiController::authorizeCourseOperation($request->user(), $certificate->course);
 
         $validated = $request->validate([
-            'course_id' => ['nullable', 'integer', 'exists:courses,id'],
-            'user_id' => ['nullable', 'integer', 'exists:users,id'],
+            'course_id' => ['nullable', 'integer', 'exists:cursos,id'],
+            'user_id' => ['nullable', 'integer', 'exists:usuarios,id'],
             'verification_code' => ['nullable', 'string', 'min:4', 'max:60'],
             'final_grade' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'attendance_pct' => ['nullable', 'integer', 'min:0', 'max:100'],
@@ -474,7 +490,7 @@ class EvaluationCertificateApiController extends Controller
 
         if (!empty($validated['verification_code'])) {
             $cleanCode = strtoupper(trim($validated['verification_code']));
-            $exists = Certificate::whereRaw('UPPER(verification_code) = ?', [$cleanCode])
+            $exists = Certificate::whereRaw('UPPER(codigo_qr) = ?', [$cleanCode])
                 ->where('id', '!=', $certificate->id)
                 ->exists();
             if ($exists) {
@@ -486,11 +502,14 @@ class EvaluationCertificateApiController extends Controller
             $certificate->verification_code = $cleanCode;
         }
 
-        if (!empty($validated['course_id'])) {
-            $certificate->course_id = (int) $validated['course_id'];
-        }
-        if (!empty($validated['user_id'])) {
-            $certificate->user_id = (int) $validated['user_id'];
+        if (!empty($validated['course_id']) || !empty($validated['user_id'])) {
+            $newCourseId = (int) ($validated['course_id'] ?? $certificate->course_id);
+            $newUserId = (int) ($validated['user_id'] ?? $certificate->user_id);
+            $newEnr = Enrollment::firstOrCreate(
+                ['curso_id' => $newCourseId, 'usuario_id' => $newUserId],
+                ['estado' => 'completada', 'inscrito_en' => now(), 'completado_en' => now()]
+            );
+            $certificate->inscripcion_id = $newEnr->id;
         }
         if (array_key_exists('final_grade', $validated) && $validated['final_grade'] !== null) {
             $certificate->final_grade = $validated['final_grade'];
@@ -538,7 +557,7 @@ class EvaluationCertificateApiController extends Controller
 
         return response()->json([
             'ok' => true,
-            'certificate' => $certificate->load(['user:id,name,email,id_document', 'course:id,title,hours_duration', 'issuer:id,name']),
+            'certificate' => $certificate->load(['enrollment', 'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.correo,usuarios.ci', 'course:cursos.id,cursos.titulo,cursos.horas', 'issuer:id,nombres,apellidos']),
             'message' => 'Certificado actualizado correctamente.',
         ]);
     }
@@ -583,22 +602,24 @@ class EvaluationCertificateApiController extends Controller
     {
         $cleanCode = strtoupper(trim($code));
         $cert = Certificate::with([
-            'user:id,name,id_document',
-            'course:id,title,slug,hours_duration,modality,start_date,end_date',
-            'issuer:id,name',
+            'enrollment',
+            'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.ci',
+            'course:cursos.id,cursos.titulo,cursos.slug,cursos.horas,cursos.modalidad,cursos.fecha_inicio,cursos.fecha_fin',
+            'issuer:id,nombres,apellidos',
         ])
-            ->whereRaw('UPPER(verification_code) = ?', [$cleanCode])
+            ->whereRaw('UPPER(codigo_qr) = ?', [$cleanCode])
             ->first();
 
         $allByCi = collect();
         if (!$cert) {
             $allByCi = Certificate::with([
-                'user:id,name,id_document',
-                'course:id,title,slug,hours_duration,modality,start_date,end_date',
-                'issuer:id,name',
+                'enrollment',
+                'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.ci',
+                'course:cursos.id,cursos.titulo,cursos.slug,cursos.horas,cursos.modalidad,cursos.fecha_inicio,cursos.fecha_fin',
+                'issuer:id,nombres,apellidos',
             ])
-                ->whereHas('user', fn ($u) => $u->whereRaw('UPPER(id_document) = ?', [$cleanCode]))
-                ->orderByDesc('issued_at')
+                ->whereHas('enrollment.user', fn ($u) => $u->whereRaw('UPPER(ci) = ?', [$cleanCode]))
+                ->orderByDesc('emitido_en')
                 ->get();
             $cert = $allByCi->first();
         }
@@ -611,7 +632,7 @@ class EvaluationCertificateApiController extends Controller
             ], 404);
         }
 
-        $allSettings = Setting::pluck('setting_value', 'setting_key')->toArray();
+        $allSettings = Setting::mapaCompleto();
         $serialize = fn ($c) => [
             'verification_code' => $c->verification_code,
             'status' => $c->status,

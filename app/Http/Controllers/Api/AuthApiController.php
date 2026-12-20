@@ -38,7 +38,7 @@ class AuthApiController extends Controller
             ], 429);
         }
 
-        $user = User::where('email', $email)->first();
+        $user = User::with(['roleModel', 'preference'])->where('correo', $email)->first();
 
         if (!$user || !Hash::check($validated['password'], $user->password)) {
             RateLimiter::hit($throttleKey, 60);
@@ -86,9 +86,9 @@ class AuthApiController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'min:3', 'max:120'],
-            'email' => ['required', 'string', 'email', 'max:160', 'unique:users,email'],
+            'email' => ['required', 'string', 'email', 'max:150', 'unique:usuarios,correo'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
-            'id_document' => ['required', 'string', 'min:4', 'max:100'],
+            'id_document' => ['required', 'string', 'min:4', 'max:20', 'unique:usuarios,ci'],
             'phone' => ['required', 'string', 'min:6', 'max:100'],
             'birth_date' => ['required', 'date', 'before_or_equal:' . now()->subYears(18)->format('Y-m-d')],
             'city' => ['nullable', 'string', 'max:100'],
@@ -97,7 +97,7 @@ class AuthApiController extends Controller
             'birth_date.before_or_equal' => 'Debes ser mayor de edad (18 años cumplidos) para registrarte en la plataforma.',
         ]);
 
-        $participantRole = Role::where('slug', 'participant')->first();
+        $participantRole = Role::where('clave', 'participante')->first();
 
         $user = User::create([
             'name' => $validated['name'],
@@ -165,7 +165,7 @@ class AuthApiController extends Controller
         ]);
 
         $email = mb_strtolower(trim($validated['email']));
-        $user = User::where('email', $email)->first();
+        $user = User::with(['roleModel', 'preference'])->where('correo', $email)->first();
 
         if (!$user) {
             throw ValidationException::withMessages([
@@ -174,11 +174,11 @@ class AuthApiController extends Controller
         }
 
         $plainToken = strtoupper(Str::random(6));
-        DB::table('password_reset_tokens')->updateOrInsert(
-            ['email' => $email],
+        DB::table('recuperaciones')->updateOrInsert(
+            ['correo' => $email],
             [
                 'token' => Hash::make($plainToken),
-                'created_at' => now(),
+                'creado_en' => now(),
             ]
         );
 
@@ -212,7 +212,7 @@ class AuthApiController extends Controller
         ]);
 
         $email = mb_strtolower(trim($validated['email']));
-        $record = DB::table('password_reset_tokens')->where('email', $email)->first();
+        $record = DB::table('recuperaciones')->where('correo', $email)->first();
 
         if (!$record || !Hash::check(trim($validated['token']), $record->token)) {
             throw ValidationException::withMessages([
@@ -220,18 +220,18 @@ class AuthApiController extends Controller
             ]);
         }
 
-        if ($record->created_at && now()->diffInMinutes($record->created_at) > 60) {
-            DB::table('password_reset_tokens')->where('email', $email)->delete();
+        if ($record->creado_en && \Illuminate\Support\Carbon::parse($record->creado_en)->diffInMinutes(now()) > 60) {
+            DB::table('recuperaciones')->where('correo', $email)->delete();
             throw ValidationException::withMessages([
                 'token' => ['El código de recuperación ha expirado. Solicita uno nuevo.'],
             ]);
         }
 
-        $user = User::where('email', $email)->firstOrFail();
+        $user = User::where('correo', $email)->firstOrFail();
         $user->update(['password' => $validated['password']]);
 
-        DB::table('password_reset_tokens')->where('email', $email)->delete();
-        ApiToken::where('user_id', $user->id)->delete();
+        DB::table('recuperaciones')->where('correo', $email)->delete();
+        ApiToken::where('usuario_id', $user->id)->delete();
 
         AuditLog::record('update', 'password_recovery', 'Contraseña restablecida exitosamente', $user->id, $email, 200);
 
@@ -247,7 +247,7 @@ class AuthApiController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'min:3', 'max:120'],
-            'id_document' => ['nullable', 'string', 'max:100'],
+            'id_document' => ['nullable', 'string', 'max:20', \Illuminate\Validation\Rule::unique('usuarios', 'ci')->ignore($user->id)],
             'phone' => ['nullable', 'string', 'max:100'],
             'birth_date' => ['nullable', 'date'],
             'city' => ['nullable', 'string', 'max:100'],
@@ -300,7 +300,7 @@ class AuthApiController extends Controller
     public function updatePreferences(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'preferred_theme' => ['required', 'string', 'in:ejecutivo,jovenes,adultos,lectura'],
+            'preferred_theme' => ['required', 'string', 'in:ejecutivo,jovenes,adultos,adulto_mayor,lectura'],
             'preferred_color_mode' => ['required', 'string', 'in:auto,light,dark'],
             'font_scale' => ['required', 'numeric', 'min:0.85', 'max:1.35'],
             'high_contrast' => ['required', 'boolean'],

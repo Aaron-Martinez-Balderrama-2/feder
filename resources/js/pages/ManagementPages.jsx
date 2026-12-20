@@ -2000,8 +2000,8 @@ export function ManageSecurityPage() {
     api.get('/manage/rbac').then((res) => {
       if (res.data.ok) {
         setRoles(res.data.roles || []);
-        setPermissions((res.data.permissions || []).filter((p) => !String(p.slug).startsWith('payments.')));
-        setDbMenus((res.data.menus || []).filter((m) => !['/', '/pagos', '/verificar'].includes(m.route_path)));
+        setPermissions(res.data.permissions || []);
+        setDbMenus((res.data.menus || []).filter((m) => !['/', '/verificar'].includes(m.route_path)));
         const s = res.data.settings || {};
         setSettingsForm((prev) => ({ ...prev, ...s }));
         if (s.default_phases_json) {

@@ -65,12 +65,9 @@ Route::middleware(['api.auth'])->group(function () {
     Route::get('/social/my-profile', [SocialLinkageApiController::class, 'myProfile']);
     Route::post('/social/my-profile', [SocialLinkageApiController::class, 'saveMyProfile']);
 
-    // Módulo de Pagos Electrónicos y Planes de Cuotas (INF513 Req 10)
-    Route::get('/payments/my', [PaymentAnalyticsApiController::class, 'myPayments']);
-    Route::post('/payments/methods', [PaymentAnalyticsApiController::class, 'storePaymentMethod']);
-    Route::delete('/payments/methods/{method}', [PaymentAnalyticsApiController::class, 'destroyPaymentMethod']);
+    // Inscripción gratuita a cursos (FEDER no cobra ni maneja pagos)
+    Route::post('/courses/{course}/enroll', [PaymentAnalyticsApiController::class, 'enrollCheckout'])->middleware('throttle:api-user-write');
     Route::post('/courses/{course}/checkout', [PaymentAnalyticsApiController::class, 'enrollCheckout'])->middleware('throttle:api-user-write');
-    Route::post('/payments/plans/{plan}/pay', [PaymentAnalyticsApiController::class, 'payInstallment']);
 
     // =====================================================================
     // OPERACIÓN DOCENTE, DIRECCIÓN EJECUTIVA Y ADMINISTRACIÓN (Matriz RBAC)

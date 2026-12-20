@@ -30,29 +30,29 @@ class ClassroomApiController extends Controller
         $user = $request->user();
 
         $enrollments = Enrollment::with([
-            'course.category:id,name,icon',
-            'course.instructor:id,name',
-            'course.period:id,name,code',
+            'course.category:id,nombre,icono',
+            'course.instructor:id,nombres,apellidos',
+            'course.period:id,nombre,codigo',
         ])
-            ->where('user_id', $user->id)
-            ->whereIn('status', ['active', 'completed'])
-            ->orderByDesc('enrolled_at')
+            ->where('usuario_id', $user->id)
+            ->whereIn('estado', ['activa', 'completada'])
+            ->orderByDesc('inscrito_en')
             ->get();
 
         $instructedCourses = [];
         if ($user->isInstructor() || $user->isAdmin() || $user->isDirector()) {
-            $q = Course::with(['category:id,name', 'period:id,name,code'])
-                ->withCount(['enrollments' => fn ($b) => $b->whereIn('status', ['active', 'completed'])]);
+            $q = Course::with(['category:id,nombre', 'period:id,nombre,codigo'])
+                ->withCount(['enrollments' => fn ($b) => $b->whereIn('estado', ['activa', 'completada'])]);
             if ($user->isInstructor() && !$user->isAdmin() && !$user->isDirector()) {
                 $q->where('instructor_id', $user->id);
             }
             $instructedCourses = $q->orderByDesc('id')->get();
         }
 
-        $certificates = Certificate::with(['course:id,title,slug,hours_duration', 'issuer:id,name'])
-            ->where('user_id', $user->id)
-            ->where('status', 'valid')
-            ->orderByDesc('issued_at')
+        $certificates = Certificate::with(['enrollment', 'course:cursos.id,cursos.titulo,cursos.slug,cursos.horas', 'issuer:id,nombres,apellidos'])
+            ->where('estado', 'valido')
+            ->whereHas('enrollment', fn ($q) => $q->where('usuario_id', $user->id))
+            ->orderByDesc('emitido_en')
             ->get();
 
         return response()->json([
@@ -73,9 +73,9 @@ class ClassroomApiController extends Controller
         $user = $request->user();
         $canManage = $user->isAdmin() || $user->isDirector() || ($user->isInstructor() && (int) $course->instructor_id === (int) $user->id);
 
-        $enrollment = Enrollment::where('user_id', $user->id)
-            ->where('course_id', $course->id)
-            ->whereIn('status', ['active', 'completed'])
+        $enrollment = Enrollment::where('usuario_id', $user->id)
+            ->where('curso_id', $course->id)
+            ->whereIn('estado', ['activa', 'completada'])
             ->first();
 
         if (!$canManage && !$enrollment) {
@@ -85,7 +85,7 @@ class ClassroomApiController extends Controller
             ], 403);
         }
 
-        if (!$canManage && $course->end_date && $course->end_date->copy()->endOfDay()->isPast() && $enrollment?->status !== 'completed') {
+        if (!$canManage && $course->fecha_fin && $course->fecha_fin->copy()->endOfDay()->isPast() && $enrollment?->estado !== 'completada') {
             return response()->json([
                 'ok' => false,
                 'message' => 'Esta capacitación concluyó su fecha límite y cerró su aula activa.',
@@ -93,31 +93,35 @@ class ClassroomApiController extends Controller
         }
 
         $course->load([
-            'category:id,name,slug,icon',
-            'instructor:id,name,email,profile_picture',
-            'period:id,name,code',
+            'category:id,nombre,slug,icono',
+            'instructor:id,nombres,apellidos,correo,foto',
+            'period:id,nombre,codigo',
             'modules.classes',
-            'materials.uploader:id,name',
+            'materials.uploader:id,nombres,apellidos',
         ]);
 
         // RF-02.1 & RF-02.2: Bloqueo secuencial estricto de Fases para Participantes.
         $accessState = self::resolveModuleAccess($course, $user->id, $canManage);
         $unlockedModuleIds = $accessState['unlocked_ids'];
         $moduleAccessMap = $accessState['map'];
+        $courseModuleIds = $course->modules->pluck('id')->all();
 
         // Evaluaciones del curso: ocultar evaluaciones de fases bloqueadas a participantes
-        $evaluations = ModuleEvaluation::with('questions')
-            ->where('course_id', $course->id)
-            ->when(!$canManage, fn ($q) => $q->where('is_published', true))
-            ->orderBy('module_id')
+        $evaluations = ModuleEvaluation::with(['questions.optionRecords', 'module:id,curso_id'])
+            ->whereIn('modulo_id', $courseModuleIds ?: [0])
+            ->when(!$canManage, fn ($q) => $q->where('publicada', true))
+            ->orderBy('modulo_id')
             ->get()
-            ->filter(fn ($ev) => $canManage || !$ev->module_id || in_array((int) $ev->module_id, $unlockedModuleIds, true))
+            ->filter(fn ($ev) => $canManage || !$ev->modulo_id || in_array((int) $ev->modulo_id, $unlockedModuleIds, true))
             ->values()
-            ->map(function ($ev) use ($user, $canManage) {
-                $myAttempts = EvaluationAttempt::where('evaluation_id', $ev->id)
-                    ->where('user_id', $user->id)
-                    ->orderByDesc('submitted_at')
-                    ->get();
+            ->map(function ($ev) use ($enrollment, $canManage) {
+                $myAttempts = $enrollment
+                    ? EvaluationAttempt::with('answerRecords.option')
+                        ->where('evaluacion_id', $ev->id)
+                        ->where('inscripcion_id', $enrollment->id)
+                        ->orderByDesc('enviado_en')
+                        ->get()
+                    : collect();
 
                 return [
                     'id' => $ev->id,
@@ -172,31 +176,35 @@ class ClassroomApiController extends Controller
 
         // Hilos de Foro del curso y sus respuestas
         $forumThreads = ForumThread::with([
-            'user:id,name,role,profile_picture',
-            'module:id,title',
-            'courseClass:id,title',
-            'replies.user:id,name,role,profile_picture',
+            'user:id,nombres,apellidos,rol_id,foto',
+            'user.roleModel:id,clave',
+            'module:id,curso_id,titulo',
+            'courseClass:id,titulo',
+            'replies.user:id,nombres,apellidos,rol_id,foto',
+            'replies.user.roleModel:id,clave',
         ])
-            ->where('course_id', $course->id)
-            ->orderByDesc('is_pinned')
-            ->orderByDesc('created_at')
+            ->whereIn('modulo_id', $courseModuleIds ?: [0])
+            ->orderByDesc('fijado')
+            ->orderByDesc('creado_en')
             ->get();
 
         // Asistencias del usuario actual
-        $classIds = $course->classes->pluck('id')->all();
-        $myAttendances = CourseAttendance::where('user_id', $user->id)
-            ->whereIn('class_id', $classIds)
-            ->get()
-            ->keyBy('class_id');
+        $classIds = $course->classes()->pluck('clases.id')->all();
+        $myAttendances = $enrollment
+            ? CourseAttendance::where('inscripcion_id', $enrollment->id)
+                ->whereIn('clase_id', $classIds ?: [0])
+                ->get()
+                ->keyBy('clase_id')
+            : collect();
 
         // Feria y Certificado propios
-        $myFair = FairParticipation::where('course_id', $course->id)->where('user_id', $user->id)->first();
-        $myCertificate = Certificate::with('issuer:id,name')->where('course_id', $course->id)->where('user_id', $user->id)->first();
+        $myFair = $enrollment ? FairParticipation::where('inscripcion_id', $enrollment->id)->first() : null;
+        $myCertificate = $enrollment ? Certificate::with('issuer:id,nombres,apellidos')->where('inscripcion_id', $enrollment->id)->first() : null;
 
         // Tiempo de uso del participante en este curso
-        $myCourseSeconds = (int) UsageSession::where('user_id', $user->id)
-            ->where('course_id', $course->id)
-            ->sum('seconds_spent');
+        $myCourseSeconds = (int) UsageSession::where('usuario_id', $user->id)
+            ->where('curso_id', $course->id)
+            ->sum('segundos');
 
         // Si es Instructor / Director / Admin: incluir nómina completa con asistencias, tiempo de uso, notas, feria y certificados
         $roster = [];
@@ -204,9 +212,9 @@ class ClassroomApiController extends Controller
         $allCertificates = [];
 
         if ($canManage) {
-            $enrolledRows = Enrollment::with('user.entrepreneurProfile:id,user_id,business_name,sector')
-                ->where('course_id', $course->id)
-                ->whereIn('status', ['active', 'completed'])
+            $enrolledRows = Enrollment::with('user.entrepreneurProfile:id,usuario_id,nombre,rubro')
+                ->where('curso_id', $course->id)
+                ->whereIn('estado', ['activa', 'completada'])
                 ->orderBy('id')
                 ->get();
 
@@ -218,31 +226,32 @@ class ClassroomApiController extends Controller
                     continue;
                 }
 
-                $stuAttRecords = CourseAttendance::where('user_id', $stu->id)
-                    ->whereIn('class_id', $classIds)
+                $stuAttRecords = CourseAttendance::where('inscripcion_id', $enr->id)
+                    ->whereIn('clase_id', $classIds ?: [0])
                     ->get();
 
-                $presentCount = $stuAttRecords->whereIn('status', ['presente', 'tardanza', 'justificado'])->count();
+                $presentCount = $stuAttRecords->whereIn('estado', ['presente', 'tardanza', 'justificado'])->count();
                 $attPct = count($classIds) > 0 ? (int) round(($presentCount / $totalClassesCount) * 100) : 100;
 
                 // Promedio de mejores intentos en evaluaciones del curso
                 $evalBestScores = [];
                 foreach ($evaluations as $evData) {
-                    $best = EvaluationAttempt::where('evaluation_id', $evData['id'])
-                        ->where('user_id', $stu->id)
-                        ->max('percentage');
+                    $best = EvaluationAttempt::where('evaluacion_id', $evData['id'])
+                        ->where('inscripcion_id', $enr->id)
+                        ->selectRaw('MAX(CASE WHEN puntaje_max > 0 THEN ROUND((puntaje / puntaje_max) * 100, 2) ELSE 0 END) as best_pct')
+                        ->value('best_pct');
                     if ($best !== null) {
                         $evalBestScores[] = (float) $best;
                     }
                 }
                 $avgEval = count($evalBestScores) > 0 ? round(array_sum($evalBestScores) / count($evalBestScores), 1) : null;
 
-                $courseSeconds = (int) UsageSession::where('user_id', $stu->id)
-                    ->where('course_id', $course->id)
-                    ->sum('seconds_spent');
+                $courseSeconds = (int) UsageSession::where('usuario_id', $stu->id)
+                    ->where('curso_id', $course->id)
+                    ->sum('segundos');
 
-                $fairRec = FairParticipation::where('course_id', $course->id)->where('user_id', $stu->id)->first();
-                $certRec = Certificate::where('course_id', $course->id)->where('user_id', $stu->id)->first();
+                $fairRec = FairParticipation::where('inscripcion_id', $enr->id)->first();
+                $certRec = Certificate::where('inscripcion_id', $enr->id)->first();
 
                 $roster[] = [
                     'enrollment_id' => $enr->id,
@@ -259,15 +268,20 @@ class ClassroomApiController extends Controller
                     ],
                     'course_active_seconds' => $courseSeconds,
                     'attendance_pct' => $attPct,
-                    'attendance_by_class' => $stuAttRecords->pluck('status', 'class_id'),
+                    'attendance_by_class' => $stuAttRecords->pluck('estado', 'clase_id'),
                     'avg_evaluation_score' => $avgEval,
                     'fair' => $fairRec,
                     'certificate' => $certRec,
                 ];
             }
 
-            $allFair = FairParticipation::with('user:id,name,email')->where('course_id', $course->id)->get();
-            $allCertificates = Certificate::with(['user:id,name,email', 'issuer:id,name'])->where('course_id', $course->id)->get();
+            $enrIds = $enrolledRows->pluck('id')->all();
+            $allFair = FairParticipation::with(['enrollment', 'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.correo'])
+                ->whereIn('inscripcion_id', $enrIds ?: [0])
+                ->get();
+            $allCertificates = Certificate::with(['enrollment', 'user:usuarios.id,usuarios.nombres,usuarios.apellidos,usuarios.correo', 'issuer:id,nombres,apellidos'])
+                ->whereIn('inscripcion_id', $enrIds ?: [0])
+                ->get();
         }
 
         return response()->json([
@@ -297,8 +311,8 @@ class ClassroomApiController extends Controller
 
         $validated = $request->validate([
             'title' => ['required', 'string', 'min:2', 'max:150'],
-            'module_id' => ['nullable', 'integer', 'exists:course_modules,id'],
-            'class_id' => ['nullable', 'integer', 'exists:course_classes,id'],
+            'module_id' => ['nullable', 'integer', 'exists:modulos,id'],
+            'class_id' => ['nullable', 'integer', 'exists:clases,id'],
             'resource_type' => ['required', 'string', 'in:documento,guia_ligera,plantilla,audio_ligero,enlace'],
             'external_url' => ['nullable', 'url', 'max:1000'],
             'offline_summary' => ['nullable', 'string', 'max:4000'],
@@ -335,10 +349,19 @@ class ClassroomApiController extends Controller
             $tier = 'estandar';
         }
 
-        // Si se indicó subfase pero no fase, inferir module_id automáticamente
+        // Si se indicó subfase pero no fase, inferir module_id automáticamente; si tampoco, usar el primer módulo del curso
         $moduleId = $validated['module_id'] ?? null;
         if (!$moduleId && !empty($validated['class_id'])) {
-            $moduleId = CourseClass::where('id', $validated['class_id'])->value('module_id');
+            $moduleId = CourseClass::where('id', $validated['class_id'])->value('modulo_id');
+        }
+        if (!$moduleId) {
+            $moduleId = $course->modules()->orderBy('orden')->value('id');
+        }
+        if (!$moduleId) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'El curso debe tener al menos un módulo creado antes de subir materiales.',
+            ], 422);
         }
 
         $material = CourseMaterial::create([
@@ -359,7 +382,7 @@ class ClassroomApiController extends Controller
 
         return response()->json([
             'ok' => true,
-            'material' => $material->load('uploader:id,name'),
+            'material' => $material->load('uploader:id,nombres,apellidos'),
             'message' => 'Material didáctico publicado correctamente en el aula.',
         ], 201);
     }
@@ -393,13 +416,22 @@ class ClassroomApiController extends Controller
         $validated = $request->validate([
             'title' => ['required', 'string', 'min:4', 'max:180'],
             'body' => ['required', 'string', 'min:4', 'max:4000'],
-            'module_id' => ['nullable', 'integer', 'exists:course_modules,id'],
-            'class_id' => ['nullable', 'integer', 'exists:course_classes,id'],
+            'module_id' => ['nullable', 'integer', 'exists:modulos,id'],
+            'class_id' => ['nullable', 'integer', 'exists:clases,id'],
         ]);
 
         $moduleId = $validated['module_id'] ?? null;
         if (!$moduleId && !empty($validated['class_id'])) {
-            $moduleId = CourseClass::where('id', $validated['class_id'])->value('module_id');
+            $moduleId = CourseClass::where('id', $validated['class_id'])->value('modulo_id');
+        }
+        if (!$moduleId) {
+            $moduleId = $course->modules()->orderBy('orden')->value('id');
+        }
+        if (!$moduleId) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'El curso debe tener al menos un módulo creado antes de abrir hilos en el foro.',
+            ], 422);
         }
 
         $isStaff = $user->isAdmin() || $user->isDirector() || ($user->isInstructor() && (int) $course->instructor_id === (int) $user->id);
@@ -426,7 +458,7 @@ class ClassroomApiController extends Controller
 
         return response()->json([
             'ok' => true,
-            'thread' => $thread->load(['user:id,name,role,profile_picture', 'module:id,title', 'courseClass:id,title', 'replies.user:id,name,role']),
+            'thread' => $thread->load(['user:id,nombres,apellidos,rol_id,foto', 'user.roleModel:id,clave', 'module:id,curso_id,titulo', 'courseClass:id,titulo', 'replies.user:id,nombres,apellidos,rol_id', 'replies.user.roleModel:id,clave']),
             'message' => 'Tu consulta o comentario fue publicado en el foro de la clase.',
         ], 201);
     }
@@ -456,7 +488,7 @@ class ClassroomApiController extends Controller
 
         return response()->json([
             'ok' => true,
-            'reply' => $reply->load('user:id,name,role,profile_picture'),
+            'reply' => $reply->load(['user:id,nombres,apellidos,rol_id,foto', 'user.roleModel:id,clave']),
             'replies_count' => $thread->fresh()->replies_count,
             'message' => 'Respuesta publicada en el foro.',
         ], 201);
@@ -540,12 +572,12 @@ class ClassroomApiController extends Controller
         $user = $request->user();
         $course = $class->module->course;
 
-        $enrolled = Enrollment::where('user_id', $user->id)
-            ->where('course_id', $course->id)
-            ->whereIn('status', ['active', 'completed'])
-            ->exists();
+        $enrollment = Enrollment::where('usuario_id', $user->id)
+            ->where('curso_id', $course->id)
+            ->whereIn('estado', ['activa', 'completada'])
+            ->first();
 
-        if (!$enrolled) {
+        if (!$enrollment) {
             return response()->json([
                 'ok' => false,
                 'message' => 'No te encuentras inscrito en este curso.',
@@ -553,7 +585,7 @@ class ClassroomApiController extends Controller
         }
 
         $accessState = self::resolveModuleAccess($course, $user->id, false);
-        if (!in_array((int) $class->module_id, $accessState['unlocked_ids'], true)) {
+        if (!in_array((int) $class->modulo_id, $accessState['unlocked_ids'], true)) {
             return response()->json([
                 'ok' => false,
                 'message' => 'No puedes marcar asistencia en una fase que aún no ha sido habilitada.',
@@ -569,24 +601,24 @@ class ClassroomApiController extends Controller
 
         try {
             $record = CourseAttendance::updateOrCreate(
-                ['user_id' => $user->id, 'class_id' => $class->id],
+                ['inscripcion_id' => $enrollment->id, 'clase_id' => $class->id],
                 [
-                    'status' => 'presente',
-                    'recorded_by' => $user->id,
-                    'created_at' => now(),
-                    'updated_at' => now(),
+                    'estado' => 'presente',
+                    'registrado_por' => $user->id,
+                    'creado_en' => now(),
+                    'actualizado_en' => now(),
                 ]
             );
         } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {
-            CourseAttendance::where('user_id', $user->id)
-                ->where('class_id', $class->id)
+            CourseAttendance::where('inscripcion_id', $enrollment->id)
+                ->where('clase_id', $class->id)
                 ->update([
-                    'status' => 'presente',
-                    'recorded_by' => $user->id,
-                    'updated_at' => now(),
+                    'estado' => 'presente',
+                    'registrado_por' => $user->id,
+                    'actualizado_en' => now(),
                 ]);
-            $record = CourseAttendance::where('user_id', $user->id)
-                ->where('class_id', $class->id)
+            $record = CourseAttendance::where('inscripcion_id', $enrollment->id)
+                ->where('clase_id', $class->id)
                 ->first();
         }
 
@@ -599,27 +631,32 @@ class ClassroomApiController extends Controller
 
     public function recordManualAttendance(Request $request, CourseClass $class): JsonResponse
     {
-        CurriculumApiController::authorizeCourseOperation($request->user(), $class->module->course);
+        $course = $class->module->course;
+        CurriculumApiController::authorizeCourseOperation($request->user(), $course);
 
         $validated = $request->validate([
             'records' => ['required', 'array', 'min:1'],
-            'records.*.user_id' => ['required', 'integer', 'exists:users,id'],
+            'records.*.user_id' => ['required', 'integer', 'exists:usuarios,id'],
             'records.*.status' => ['required', 'string', 'in:presente,tardanza,justificado,ausente'],
         ]);
 
         foreach ($validated['records'] as $item) {
+            $enr = Enrollment::where('usuario_id', $item['user_id'])->where('curso_id', $course->id)->first();
+            if (!$enr) {
+                continue;
+            }
             if ($item['status'] === 'ausente') {
-                CourseAttendance::where('user_id', $item['user_id'])
-                    ->where('class_id', $class->id)
+                CourseAttendance::where('inscripcion_id', $enr->id)
+                    ->where('clase_id', $class->id)
                     ->delete();
             } else {
                 CourseAttendance::updateOrCreate(
-                    ['user_id' => $item['user_id'], 'class_id' => $class->id],
+                    ['inscripcion_id' => $enr->id, 'clase_id' => $class->id],
                     [
-                        'status' => $item['status'],
-                        'recorded_by' => $request->user()->id,
-                        'created_at' => now(),
-                        'updated_at' => now(),
+                        'estado' => $item['status'],
+                        'registrado_por' => $request->user()->id,
+                        'creado_en' => now(),
+                        'actualizado_en' => now(),
                     ]
                 );
             }
@@ -639,9 +676,9 @@ class ClassroomApiController extends Controller
             return;
         }
 
-        $enrolled = Enrollment::where('user_id', $user->id)
-            ->where('course_id', $course->id)
-            ->whereIn('status', ['active', 'completed'])
+        $enrolled = Enrollment::where('usuario_id', $user->id)
+            ->where('curso_id', $course->id)
+            ->whereIn('estado', ['activa', 'completada'])
             ->exists();
 
         if (!$enrolled) {
@@ -697,14 +734,14 @@ class ClassroomApiController extends Controller
             }
 
             // Verificar evaluaciones publicadas de esta fase (RF-02.2)
-            $evalIds = ModuleEvaluation::where('module_id', $mod->id)
-                ->where('is_published', true)
+            $evalIds = ModuleEvaluation::where('modulo_id', $mod->id)
+                ->where('publicada', true)
                 ->pluck('id');
 
             foreach ($evalIds as $evId) {
-                $passed = EvaluationAttempt::where('evaluation_id', $evId)
-                    ->where('user_id', $userId)
-                    ->where('passed', true)
+                $passed = EvaluationAttempt::where('evaluacion_id', $evId)
+                    ->where('aprobado', true)
+                    ->whereHas('enrollment', fn ($q) => $q->where('usuario_id', $userId))
                     ->exists();
                 if (!$passed) {
                     $allUnlockedSoFar = false;

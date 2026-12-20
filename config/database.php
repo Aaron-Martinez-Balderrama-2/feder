@@ -96,6 +96,7 @@ return [
             'prefix' => '',
             'prefix_indexes' => true,
             'search_path' => 'public',
+            'timezone' => 'UTC',
             'sslmode' => env('DB_SSLMODE', 'disable'),
             'options' => array_filter([
                 \PDO::ATTR_TIMEOUT => 5,
@@ -132,7 +133,7 @@ return [
     */
 
     'migrations' => [
-        'table' => 'migrations',
+        'table' => 'migraciones',
         'update_date_on_publish' => true,
     ],
 
