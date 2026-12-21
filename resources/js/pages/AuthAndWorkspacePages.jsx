@@ -528,7 +528,7 @@ export function WorkspacePage() {
           <div className="fed-grid-cards">
             {data.instructed_courses.map((c) => (
               <div key={c.id} className="fed-card fed-card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.4rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
                   <span className="fed-badge badge-orange">{c.category?.name || 'Curso'}</span>
                   <span className="fed-badge badge-green">{c.enrollments_count || 0} inscritos</span>
                 </div>
@@ -538,7 +538,7 @@ export function WorkspacePage() {
                 </div>
                 <div style={{ marginTop: 'auto', paddingTop: '0.4rem' }}>
                   <Link to={`/aula/${c.id}`} className="btn btn-primary btn-sm btn-block">
-                    <span>Operar Fases, Evaluaciones y Certificados</span>
+                    <span>Operar Fases y Evaluaciones</span>
                     <ArrowRight size={15} />
                   </Link>
                 </div>
@@ -567,7 +567,7 @@ export function WorkspacePage() {
           <div className="fed-grid-cards">
             {data.enrollments.map((enr) => (
               <div key={enr.id} className="fed-card fed-card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
                   <span className="fed-badge badge-green">
                     {enr.status === 'completed' ? 'Aprobado' : 'En Curso'}
                   </span>
